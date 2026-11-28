@@ -101,6 +101,8 @@ function clearReview() {
   prepared = null;
   $('configPreview').textContent = '';
   $('configPreview').hidden = true;
+  $('previewDetails').open = false;
+  $('previewDetails').hidden = true;
   $('configCount').textContent = 'Nog geen opdrachten klaargezet.';
 }
 
@@ -109,7 +111,14 @@ function showPrepared(commands) {
   $('configCount').textContent = `${commands.length} ${commands.length === 1 ? 'opdracht' : 'opdrachten'} klaargezet.`;
   $('configPreview').textContent = commands.join('\n');
   $('configPreview').hidden = false;
+  $('previewDetails').hidden = false;
   progress(0, commands.length);
+}
+
+function showSourceProfile(label, train) {
+  $('cache-label').textContent = label;
+  $('target-profile').textContent = train ? `Doel ${CACHE_TARGET_MODEL} met PAN-OS ${train}` : '';
+  $('cacheSource').hidden = !label;
 }
 
 function showCachedProfile() {
@@ -117,8 +126,7 @@ function showCachedProfile() {
   const commands = translated ?? cachedSource.commands;
   cachedSource.train = translated ? PA440_101_TRAIN : cachedSource.sourceTrain;
   configInput.value = commands.join('\n');
-  $('cacheSource').textContent = `${cachedSource.label} · Doel ${CACHE_TARGET_MODEL} met PAN-OS ${cachedSource.train}`;
-  $('cacheSource').hidden = false;
+  showSourceProfile(cachedSource.label, cachedSource.train);
   showPrepared(commands);
   status('Bekijk de klaargezette regels. Meld je aan op de fysieke firewall en klik op Naar candidate uploaden.',
     'ready', 'Regels klaargezet');
@@ -346,10 +354,10 @@ configInput.oninput = () => {
   ++sourceRevision;
   configFile.value = '';
   readingFile = false;
-  if (cachedSource?.profileEligible) {
+  if (cachedSource) {
     const train = cachedSource.train;
-    cachedSource = {train};
-    $('cacheSource').textContent = `Handmatig bewerkte regels · Doel ${CACHE_TARGET_MODEL} met PAN-OS ${train}`;
+    if (cachedSource.profileEligible) cachedSource = {train};
+    showSourceProfile('Handmatig bewerkte regels', train);
   }
   clearReview();
   render();
@@ -368,8 +376,7 @@ configFile.onchange = async () => {
   if (!file || operation || leaving) return;
   const revision = ++sourceRevision;
   cachedSource = null;
-  $('cacheSource').hidden = true;
-  $('cacheSource').textContent = '';
+  showSourceProfile('');
   clearReview();
   configInput.value = '';
   readingFile = true;
@@ -401,6 +408,7 @@ $('prepareConfig').onclick = event => {
   clearReview();
   try {
     showPrepared(preparePAN(configInput.value));
+    $('previewDetails').open = true;
     if (targetKnown) status('Vergelijk de regels met de gekozen fysieke firewall.', 'ready', 'Regels klaargezet');
   } catch (error) {
     $('configCount').textContent = error?.code === 'PAN_INPUT' ? error.message : 'De opdrachten konden niet worden verwerkt.';
@@ -621,5 +629,6 @@ if (targetKnown) {
     rackPanel.ready();
   } else if (cacheRequested) requestCacheSource();
 } else status('Open Upload config bij FW-NY of FW-BRU in GNS3.', 'error', 'Kies een firewall');
+if (!rackPanel && !cacheRequested) $('otherSource').open = true;
 if (!serialAvailable) consoleMessage('Gebruik Chrome of Edge via HTTPS om een USB-console te openen.');
 render();
