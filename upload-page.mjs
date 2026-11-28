@@ -6,6 +6,7 @@ import {prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261123-3';
 import {prepareC8200L} from './ios-c8200l.mjs?v=20261126-2';
 import {isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261128-1';
 import {attachRackPanel} from './rack-panel.mjs?v=20261128-1';
+import {celebrateUpload} from './upload-confetti.mjs?v=20261128-1';
 const $=id=>document.getElementById(id);let job=null,origin=null,accept=null,source=null,session=null,cleanupPending=false,ended=false,busy=false,operation=null,confirmed=0,receivedAt=null,ageTimer=null,ageMinute=-1;
 const saveFilter=$('hide-save-commands');
 const routingFilter=$('filter-no-ip-routing');
@@ -762,6 +763,7 @@ $('send').onclick = async event => {
    renderUploadConfig();
    renderConsole();
    if (!consoleInput.disabled) consoleInput.focus();
+   if (outcome === 'done' && !signal.aborted) (rackPanel?.celebrate ?? celebrateUpload)();
   }
  }
 };

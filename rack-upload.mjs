@@ -1,5 +1,6 @@
 import { SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession } from './upload-serial.mjs?v=20261126-1';
+import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
 
 const $ = id => document.getElementById(id);
 const rackStatus = $('rack-status');
@@ -160,6 +161,7 @@ window.attachRackUploadPanel = (frameWindow, handlers) => {
     name:selection.entry.name,
     ready() { deliver(selection); },
     update: updateButtons,
+    celebrate() { if (selection === current && !closing) celebrateUpload(); },
     closeWorkspace() { if (selection === current) window.close(); },
     requestPort() {
       if (selection !== current || usb) throw Error('De COM-poort is al in gebruik.');

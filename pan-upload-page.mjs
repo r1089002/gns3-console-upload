@@ -4,6 +4,7 @@ import { ConsoleTranscript } from './upload-terminal.mjs?v=20261122-1';
 import { PAN_INPUT_MAX_BYTES, PAN_PAGER_PROMPT, identifyPAN, panPrompt, panosTrain, preparePAN, preparePANConsole, stagePAN } from './pan-upload-core.mjs?v=20261126-4';
 import { PA440_101_TRAIN, preparePa440101 } from './pan-pa440-101.mjs?v=20261126-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261128-1';
+import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
 
 const $ = id => document.getElementById(id);
 const consoleInput = $('console-input');
@@ -500,7 +501,9 @@ $('upload').onclick = event => {
         ' Controleer de candidate voordat je opnieuw begint.';
       status(`${message} ${confirmed} van ${commands.length} opdrachten bevestigd.${guidance}`,
         signal.aborted ? 'stopped' : 'error', signal.aborted ? 'Gestopt' : 'Upload onderbroken');
+      return;
     }
+    if (!signal.aborted) (rackPanel?.celebrate ?? celebrateUpload)();
   });
 };
 

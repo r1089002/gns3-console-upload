@@ -8,6 +8,8 @@ Open **Upload config** vanuit Project 2026 - 24Fa. Klik links in het rack op de 
 
 Een open COM-verbinding blijft beschikbaar terwijl je in het rack wisselt. Sluit de consolekabel aan op het gekozen toestel en druk op **Enter** voor een verse prompt. Staat in de prompt een fabrieksnaam of andere onbekende naam, bevestig dan de koppeling met je gekozen toestel. Je start elke upload zelf. Tijdens een overdracht wacht de toestelkeuze tot de consolebewerking klaar is.
 
+Bij een volledig bevestigde overdracht verschijnt kort confetti. Voor PAN-OS is dat zodra alle opdrachten in de candidate bevestigd zijn. De animatie volgt je instelling voor minder beweging.
+
 ## Fysieke console en upload
 
 Gebruik Chrome of Edge op de laptop met de USB-consolekabel. Sluit PuTTY en kies bij **Fysieke console** de juiste snelheid (standaard 9600 baud). Klik op **Verbinden** en selecteer de COM-poort. De verbinding opent zonder bytes te versturen. Druk zelf op **Enter** om de prompt op te vragen. Gebruik `show version` om het toestel te controleren, `enable` om van `>` naar `#` te gaan en `end` om configuratiemodus te verlaten. De terminal biedt ook spatie bij `--More--` en Ctrl+C.
