@@ -2,11 +2,12 @@ import {SERIAL_WRITES_ENABLED,SOURCE_ORIGINS} from './upload-settings.mjs?v=2026
 import {describeSNMP,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261126-1';
 import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261126-1';
 import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage} from './upload-terminal.mjs?v=20261126-4';
-import {prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261123-3';
+import {isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261128-audit-1';
 import {prepareC8200L} from './ios-c8200l.mjs?v=20261126-2';
-import {isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261128-1';
+import {isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261128-audit-1';
 import {attachRackPanel} from './rack-panel.mjs?v=20261128-1';
 import {celebrateUpload} from './upload-confetti.mjs?v=20261128-1';
+import {showCacheVerification} from './cache-verification.mjs?v=20261128-audit-1';
 const $=id=>document.getElementById(id);let job=null,origin=null,accept=null,source=null,session=null,cleanupPending=false,ended=false,busy=false,operation=null,confirmed=0,receivedAt=null,ageTimer=null,ageMinute=-1;
 const saveFilter=$('hide-save-commands');
 const routingFilter=$('filter-no-ip-routing');
@@ -19,7 +20,6 @@ const snmpAuth=$('snmp-auth');
 const snmpPriv=$('snmp-priv');
 let snmpDescription=null;
 const routerName = /^R-/i;
-const accessSwitchNames = new Set(['S-CHI', 'S-NY', 'SW-BRU-ACC1', 'SW-BRU-ACC2']);
 routingFilter.checked=false;
 catalystFilter.checked=false;
 c8200lFilter.checked=false;
@@ -223,7 +223,7 @@ function renderUploadConfig(){
  }
  const plan=uploadPlan;
  if(rack4Filter.checked){
-  rack4Note.textContent='Port-channel1 gebruikt Gi1/0/47 en Gi1/0/48. Deze configuratie staat klaar als voorvertoning.';
+  rack4Note.textContent='Port-channel1 gebruikt Gi1/0/47 en Gi1/0/48. Gi1/0/25 t/m Gi1/0/46 staan uit op VLAN 999.';
  }
  if(plan.c8200lChanges){
   routerNote.textContent+=' Actieve bronpoorten krijgen no shutdown. Controleer de verzendlijst voor de upload.';
@@ -233,8 +233,10 @@ function renderUploadConfig(){
  const config=saveFilter.checked?plan.config:plan.configWithSaves;
  const commands=saveFilter.checked?plan.commands:plan.commandsWithSaves;
  const changes=plan.catalystChanges;
+ const vlanNote=changes?.vlanDeclarations
+  ? ` ${changes.vlanDeclarations} ontbrekende VLAN-definities aangevuld. IOS kan die meteen bewaren in vlan.dat.` : '';
  $('catalyst2960-note').textContent=changes
-  ? `${Object.values(changes).reduce((sum,value)=>sum+value,0)} aanpassingen. Bekijk hieronder de verzendlijst. SSH-algoritmes en het eigen certificaat volgen de mogelijkheden van de fysieke switch.`
+  ? `${Object.values(changes).reduce((sum,value)=>sum+value,0)} aanpassingen.${vlanNote} Bekijk hieronder de verzendlijst. SSH-algoritmes en het eigen certificaat volgen de mogelijkheden van de fysieke switch.`
   : 'Zet dit aan voor de fysieke WS-C2960-24TT-L of WS-C2960-24TC-L met IOS 15.0(2)SE. Het model wordt vÃ³Ã³r de upload gecontroleerd.';
  const total=commands.length+included+1+(snmpFilter.checked?snmpDescription.operationCount:0);
  $('config').textContent=config;
@@ -277,7 +279,7 @@ window.addEventListener('message',e=>{
  }
 });
 
-function applySource(data, {source:sourceType, capturedAt}) {
+function applySource(data, {source:sourceType, capturedAt, verification}) {
   source = data;
   const saved = sourceType === 'saved-cache';
   if (saved) {
@@ -287,7 +289,7 @@ function applySource(data, {source:sourceType, capturedAt}) {
     : 'Upload de opgeslagen startup-config uit Configcache naar je fysieke toestel via USB-console.';
   }
   c8200lFilter.checked = isRouterSource();
-  const accessSwitch = !isRack4Source() && !c8200lFilter.checked && accessSwitchNames.has(data.name.trim().toUpperCase());
+  const accessSwitch = !isRack4Source() && !c8200lFilter.checked && isCatalyst2960AccessSwitch(data.name);
   catalystFilter.checked = accessSwitch;
   routingFilter.checked = accessSwitch && data.noIpRoutingCount > 0;
   ended = true;
@@ -296,6 +298,7 @@ function applySource(data, {source:sourceType, capturedAt}) {
   setSourceName(data.name);
   renderUploadConfig();
   const storedAt = saved ? Date.parse(capturedAt) : NaN;
+  showCacheVerification($('cache-verification'), Number.isFinite(storedAt) ? verification : undefined, saved);
   receivedAt = Number.isFinite(storedAt) ? storedAt : Date.now();
   $('received-at').dateTime = new Date(receivedAt).toISOString();
   if (Number.isFinite(storedAt)) {
@@ -328,7 +331,7 @@ function receiveRackSource({snapshot, error}) {
  try {
   const rawConfig = snapshot.config;
   applySource({...prepareRunning(rawConfig), rawConfig, name:rackPanel.name, prepared:true}, {
-   source:'saved-cache', capturedAt:snapshot.capturedAt,
+   source:'saved-cache', capturedAt:snapshot.capturedAt, verification:snapshot.verification,
   });
  } catch {
   failed('GNS3 gaf geen volledige bruikbare Cisco-config door.');

@@ -112,19 +112,25 @@ function finishSelection(selection, reply) {
     selection.reply = {error:message};
     const date = Date.parse(reply.previousAt);
     if (selection.entry.kind === 'cisco' && reply.error === 'cache_updating' && Number.isFinite(date)) {
+      selection.previousAt = date;
       const time = new Intl.DateTimeFormat('nl-BE', {dateStyle:'short', timeStyle:'short', timeZone:'Europe/Brussels'}).format(date);
       rackStatus.textContent = `Configcache wordt bijgewerkt. De vorige kopie is van ${time}.`;
       previous.hidden = false;
     }
   } else {
     rackStatus.textContent = `${selection.entry.name} geselecteerd`;
-    selection.reply = {snapshot:reply.snapshot};
+    const snapshot = reply.snapshot;
+    // Older cache services omit verification. Label the fallback if its capture date still matches.
+    const legacyPrevious = snapshot?.verification == null && Number.isFinite(selection.previousAt) &&
+      Date.parse(snapshot?.capturedAt) <= selection.previousAt;
+    selection.reply = {snapshot:legacyPrevious ? {...snapshot, verification:'previous'} : snapshot};
   }
   deliver(selection);
 }
 
 function select(entry, allowPrevious = false) {
   if (!canSelect() || (current?.entry === entry && current.pending)) return;
+  const previousAt = allowPrevious ? current?.previousAt : undefined;
   clearTimeout(requestTimer);
   detachPanel();
   previous.hidden = true;
@@ -137,7 +143,7 @@ function select(entry, allowPrevious = false) {
   frame.title = `Upload config voor ${entry.name}`;
   frame.src = url.href;
   const request = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
-  const selection = current = {entry, frame, request, pending:true};
+  const selection = current = {entry, frame, request, previousAt, pending:true};
   $('rack-panel').append(frame);
   updateButtons();
   if (window.matchMedia('(min-width: 621px)').matches) window.scrollTo(0, 0);

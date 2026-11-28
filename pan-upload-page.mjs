@@ -5,6 +5,7 @@ import { PAN_INPUT_MAX_BYTES, PAN_PAGER_PROMPT, identifyPAN, panPrompt, panosTra
 import { PA440_101_TRAIN, preparePa440101 } from './pan-pa440-101.mjs?v=20261126-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261128-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
+import { showCacheVerification } from './cache-verification.mjs?v=20261128-audit-1';
 
 const $ = id => document.getElementById(id);
 const consoleInput = $('console-input');
@@ -116,9 +117,10 @@ function showPrepared(commands) {
   progress(0, commands.length);
 }
 
-function showSourceProfile(label, train) {
+function showSourceProfile(label, train, verification) {
   $('cache-label').textContent = label;
   $('target-profile').textContent = train ? `Doel ${CACHE_TARGET_MODEL} met PAN-OS ${train}` : '';
+  showCacheVerification($('cache-verification'), verification, verification !== undefined);
   $('cacheSource').hidden = !label;
 }
 
@@ -127,7 +129,7 @@ function showCachedProfile() {
   const commands = translated ?? cachedSource.commands;
   cachedSource.train = translated ? PA440_101_TRAIN : cachedSource.sourceTrain;
   configInput.value = commands.join('\n');
-  showSourceProfile(cachedSource.label, cachedSource.train);
+  showSourceProfile(cachedSource.label, cachedSource.train, cachedSource.verification);
   showPrepared(commands);
   status('Bekijk de klaargezette regels. Meld je aan op de fysieke firewall en klik op Naar candidate uploaden.',
     'ready', 'Regels klaargezet');
@@ -532,7 +534,7 @@ async function applyCacheSource(data) {
     const dateFormat = new Intl.DateTimeFormat('nl-BE', {dateStyle:'medium', timeStyle:'short', timeZone:'Europe/Brussels'});
     const label = `Configcache van ${dateFormat.format(captured)} · PAN-OS ${data.panosVersion}` +
       (data.skipped ? ` · ${data.skipped} onderdelen overgeslagen` : '');
-    cachedSource = {sourceTrain:train, commands, translated, profileEligible, label};
+    cachedSource = {sourceTrain:train, commands, translated, profileEligible, label, verification:data.verification ?? 'unverified'};
     if (panos101Profile) panos101Profile.checked = Boolean(translated);
     showCachedProfile();
   } catch {

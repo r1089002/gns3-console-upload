@@ -3,6 +3,10 @@ const BANNER = /^banner[ \t]+\S+[ \t]+(\^[A-Za-z@\[\\\]^_?]|.)(.*)$/i;
 const PREAMBLE = /^(?:\s*!.*|\s*(?:Building configuration\.\.\.|Current configuration\s*:\s*\d+ bytes|show running-config)\s*)$/;
 const SELF_SIGNED_PKI = /^crypto[ \t]+pki[ \t]+(trustpoint|certificate[ \t]+chain)[ \t]+(TP-self-signed-\d+)[ \t]*$/i;
 const SELF_SIGNED_CERTIFICATE = /^[ \t]+certificate[ \t]+self-signed[ \t]+[\da-f]+(?:[ \t]+nvram:[\w./#-]+\.cer)?[ \t]*$/i;
+const ACCESS_SWITCHES = new Set(['S-CHI', 'S-NY', 'SW-BRU-ACC1', 'SW-BRU-ACC2']);
+const LAB_VLANS = [10, 20, 100, 200, 999, 1000];
+const VLAN_DEFINITION = /^(?:no )?vlan (\d+(?:[-,]\d+)*)$/;
+const PORT_VLAN = /^switchport (?:(?:access|voice|trunk native) vlan|trunk allowed vlan) (\d+(?:[-,]\d+)*)$/;
 const GLOBAL_OMISSIONS = new Map([
   ['no ip cef', 'ipv4Cef'],
   ['no ipv6 cef', 'ipv6Cef'],
@@ -11,6 +15,10 @@ const GLOBAL_OMISSIONS = new Map([
 ]);
 
 const normalized = line => line.trim().replace(/[ \t]+/g, ' ').toLowerCase();
+
+export function isCatalyst2960AccessSwitch(name) {
+  return typeof name === 'string' && ACCESS_SWITCHES.has(name.trim().toUpperCase());
+}
 
 function splitStanzas(rawConfig) {
   const lines = rawConfig.split(/(\r\n|\n|\r)/);
@@ -93,18 +101,55 @@ function writeFastEthernet(stanza, changes, output) {
   }
 }
 
+function addLabVlans(target, list) {
+  for (const range of list.split(',')) {
+    const [first, last = first] = range.split('-').map(Number);
+    for (const vlan of LAB_VLANS) {
+      if (vlan >= first && vlan <= last) target.add(vlan);
+    }
+  }
+}
+
+function missingLabVlans(stanzas) {
+  const hostname = stanzas.map(([head]) => /^hostname (\S+)$/.exec(normalized(head.line))?.[1]).find(Boolean);
+  if (!isCatalyst2960AccessSwitch(hostname)) return [];
+
+  const declared = new Set();
+  const referenced = new Set();
+  for (const [head, ...body] of stanzas) {
+    const header = normalized(head.line);
+    const declaration = VLAN_DEFINITION.exec(header);
+    if (declaration) addLabVlans(declared, declaration[1]);
+    if (!header.startsWith('interface ')) continue;
+
+    const svi = /^interface vlan(\d+)$/.exec(header);
+    if (svi) addLabVlans(referenced, svi[1]);
+    for (const {line} of body) {
+      const vlan = PORT_VLAN.exec(normalized(line));
+      if (vlan) addLabVlans(referenced, vlan[1]);
+    }
+  }
+  return LAB_VLANS.filter(vlan => referenced.has(vlan) && !declared.has(vlan));
+}
+
 export function prepareCatalyst2960(rawConfig) {
   const changes = {
     version: 0, ipv4Cef: 0, ipv6Cef: 0, forwardProtocolNd: 0,
     sshCipherPolicies: 0, auxiliaryLines: 0, selfSignedPki: 0, emptyControlPlane: 0,
-    negotiation: 0, portfast: 0, trunkEncapsulation: 0,
+    negotiation: 0, portfast: 0, trunkEncapsulation: 0, vlanDeclarations: 0,
   };
   const stanzas = splitStanzas(rawConfig);
+  const missingVlans = missingLabVlans(stanzas);
+  const vlanInsertion = missingVlans.length && stanzas.find(([head]) => {
+    const command = normalized(head.line);
+    return VLAN_DEFINITION.test(command) || command.startsWith('interface ');
+  });
   const selfSigned = pairedSelfSignedStanzas(stanzas);
   const output = [];
   let beforeHeader = true;
 
   changes.selfSignedPki = selfSigned.size / 2;
+  changes.vlanDeclarations = missingVlans.length;
   for (const stanza of stanzas) {
     const { line, newline } = stanza[0];
     const command = normalized(line);
@@ -113,6 +158,12 @@ export function prepareCatalyst2960(rawConfig) {
     const emptyControlPlane = global && command === 'control-plane' && stanza.slice(1).every(child => !child.line.trim());
     const omission = sshCipherPolicy ? 'sshCipherPolicies' : emptyControlPlane ? 'emptyControlPlane'
       : global ? GLOBAL_OMISSIONS.get(command) : undefined;
+
+    if (stanza === vlanInsertion) {
+      const separator = newline || '\n';
+      // Leave each VLAN submode before entering the next; preserve existing names and state.
+      for (const vlan of missingVlans) output.push(`vlan ${vlan}`, separator, ' exit', separator, '!', separator);
+    }
 
     if (beforeHeader && command && !PREAMBLE.test(line)) {
       beforeHeader = false;

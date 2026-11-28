@@ -6,6 +6,8 @@ Statische HTTPS-uploader voor de menuactie **Upload config** bij Cisco- en Palo 
 
 Open **Upload config** vanuit Project 2026 - 24Fa. Klik links in het rack op de volgende router, switch of firewall. De uploader haalt de bijbehorende opgeslagen kopie op uit Configcache. Laat het GNS3-tabblad daarvoor open.
 
+De brongegevens tonen de datum van de Configcache-kopie en of de laatste opslag is bevestigd. De uploader markeert ook onbevestigde kopieën en vorige kopieën waarvoor een nieuwere opslagversie is gemeld.
+
 Een open COM-verbinding blijft beschikbaar terwijl je in het rack wisselt. Sluit de consolekabel aan op het gekozen toestel en druk op **Enter** voor een verse prompt. Staat in de prompt een fabrieksnaam of andere onbekende naam, bevestig dan de koppeling met je gekozen toestel. Je start elke upload zelf. Tijdens een overdracht wacht de toestelkeuze tot de consolebewerking klaar is.
 
 Bij een volledig bevestigde overdracht verschijnt kort confetti. Voor PAN-OS is dat zodra alle opdrachten in de candidate bevestigd zijn. De animatie volgt je instelling voor minder beweging.
@@ -27,6 +29,10 @@ Een geldige GNS3-bronconfig, de gewone IOS-`#`-prompt en een klik op **Upload na
 Bij R-CHI1, R-NY en R-Provider staat het profiel **C8200L-1N-4T met IOS XE 17.12** standaard aan. Het vertaalt de Rack 4-poortnamen in interfaceblokken, subinterfaces, routes, OSPF-regels en interfacealiassen. Voor de overdracht controleert de pagina het model, de IOS XE-versie en de vier ingebouwde poorten.
 
 Bij S-CHI, S-NY, SW-BRU-ACC1 en SW-BRU-ACC2 staat het profiel **Catalyst 2960** bij elke nieuwe uploadpagina standaard aan. De pagina controleert het fysieke model en de IOS-versie vóór de overdracht. Je kunt het profiel per sessie uitvinken.
+
+Voor deze vier bronnen zet het profiel de ontbrekende definitie van een gebruikt lab-VLAN vóór de interfacecommando’s. Het neemt bestaande VLAN-definities over en kan VLAN 10, 20, 100, 200, 999 en 1000 aanvullen. IOS kan die VLAN’s bij toepassing direct in `vlan.dat` bewaren. [Cisco IOS 15.0(2)SE](https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst2960/software/release/15-0_2_se/configuration/guide/scg2960/swvlan.pdf)
+
+De beide R5-cores bieden een **Rack 4**-voorvertoning wanneer de bron alle 48 fysieke interfaces heeft. Port-channel1 en de LACP-leden op 47/48 moeten de verwachte trunk-VLAN’s hebben. Poorten 25–46 moeten uitstaan in parkeer-VLAN 999. De knop voor fysieke overdracht is bij beide cores geblokkeerd.
 
 Bij een geslaagde overdracht of een IOS-weigering blijft de verbinding open voor handmatige controle. Op de losse Cisco-pagina open je voor een nieuwe overdracht opnieuw **Upload config** vanuit GNS3. **Verbreken** sluit de verbinding. **Upload stoppen**, een I/O-time-out of verlies van de poort sluit de verbinding en bewaakt de vrijgave.
 
