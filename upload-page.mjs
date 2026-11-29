@@ -4,7 +4,7 @@ import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261126-1
 import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage} from './upload-terminal.mjs?v=20261126-4';
 import {isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261128-audit-1';
 import {prepareC8200L} from './ios-c8200l.mjs?v=20261126-2';
-import {isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261128-audit-1';
+import {isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261129-core-port-1';
 import {attachRackPanel} from './rack-panel.mjs?v=20261128-1';
 import {celebrateUpload} from './upload-confetti.mjs?v=20261128-1';
 import {showCacheVerification} from './cache-verification.mjs?v=20261128-audit-1';
@@ -14,6 +14,7 @@ const routingFilter=$('filter-no-ip-routing');
 const catalystFilter=$('catalyst2960-profile');
 const c8200lFilter=$('c8200l-profile');
 const rack4Filter=$('rack4-core-profile');
+const rack4Member=$('rack4-core-member');
 let uploadPlan=null;
 const snmpFilter=$('snmp-profile');
 const snmpAuth=$('snmp-auth');
@@ -80,6 +81,7 @@ function updateSend(){
  saveFilter.disabled=busy||cleanupPending;
  routingFilter.disabled=busy||cleanupPending;
  catalystFilter.disabled=c8200lFilter.disabled=rack4Filter.disabled=busy||cleanupPending;
+ rack4Member.disabled=rack4Filter.disabled||!rack4Filter.checked||!isRack4Source();
  snmpFilter.disabled=!snmpDescription||busy||cleanupPending;
  snmpAuth.disabled=snmpPriv.disabled=snmpFilter.disabled||!snmpFilter.checked;
  snmpAuth.setAttribute('aria-invalid',String(Boolean(snmpAuth.value&&!authReady)));
@@ -141,7 +143,7 @@ function selectedUpload(){
  const excludeNoIpRouting=Boolean(routingFilter.checked&&source.noIpRoutingCount);
  const excludeVirtualSNMPEngineId=Boolean(snmpFilter.checked&&snmpDescription?.excludesEngineId);
  if(rack4Filter.checked){
-  const rack4=prepareRack4Core(source.rawConfig,source.name);
+  const rack4=prepareRack4Core(source.rawConfig,source.name,Number(rack4Member.value||NaN));
   return prepareRunning(rack4.config,{excludeVirtualSNMPEngineId,excludeVersionHeader:true});
  }
  if(c8200lFilter.checked){
@@ -204,7 +206,7 @@ function renderUploadConfig(){
   return;
  }
  if(rack4){
-  rack4Note.textContent='Voorvertoning van de 48-poorts L3-configuratie. Fysieke verzending wacht op bevestiging van model en IOS.';
+  rack4Note.textContent='Vink Rack 4 aan om het eerste poortcijfer voor de voorvertoning te kiezen.';
  }
  const routerNote=$('c8200l-note');
  routerNote.textContent='Het Rack 4-profiel vertaalt Gi0/0 t/m Gi0/3 naar Gi0/0/0 t/m Gi0/0/3. Het toestelmodel en de IOS XE-versie worden vÃ³Ã³r de upload gecontroleerd.';
@@ -223,7 +225,8 @@ function renderUploadConfig(){
  }
  const plan=uploadPlan;
  if(rack4Filter.checked){
-  rack4Note.textContent='Port-channel1 gebruikt Gi1/0/47 en Gi1/0/48. Gi1/0/25 t/m Gi1/0/46 staan uit op VLAN 999.';
+  const prefix=`Gi${rack4Member.value}/0/`;
+  rack4Note.textContent=`Port-channel1 gebruikt ${prefix}47 en ${prefix}48. ${prefix}25 t/m ${prefix}46 staan uit op VLAN 999.`;
  }
  if(plan.c8200lChanges){
   routerNote.textContent+=' Actieve bronpoorten krijgen no shutdown. Controleer de verzendlijst voor de upload.';
@@ -802,7 +805,7 @@ saveFilter.onchange = renderUploadConfig;
 routingFilter.onchange = renderUploadConfig;
 catalystFilter.onchange = renderUploadConfig;
 c8200lFilter.onchange = renderUploadConfig;
-rack4Filter.onchange = () => {
+rack4Filter.onchange = rack4Member.onchange = () => {
  renderUploadConfig();
  if (rack4Filter.checked && uploadPlan) $('config-details').open = true;
 };

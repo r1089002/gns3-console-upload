@@ -10,13 +10,13 @@ export function isRack4CoreName(value) {
   return typeof value === 'string' && CORES.has(value.trim().toUpperCase());
 }
 
-function targetPort(source) {
+function targetPort(source, member) {
   const match = SOURCE_PORT.exec(source);
   const number = Number(match?.[1]);
   if (!Number.isInteger(number) || number < 1 || number > 48) {
     throw Error('Rack 4 verwacht een R5-bron met interfaces Gi0/0/1 t/m Gi0/0/48.');
   }
-  return 'GigabitEthernet1/0/' + number;
+  return `GigabitEthernet${member}/0/${number}`;
 }
 
 function hasOnlySetting(commands, setting, value) {
@@ -59,7 +59,10 @@ function validateLayout(interfaces) {
   }
 }
 
-export function prepareRack4Core(rawConfig, name) {
+export function prepareRack4Core(rawConfig, name, member = 1) {
+  if (!Number.isInteger(member) || member < 0 || member > 4) {
+    throw Error('Kies een eerste poortcijfer van 0 tot en met 4.');
+  }
   const lines = rawConfig.replace(/\r\n?/g, '\n').split('\n');
   let banner = null;
   let current = null;
@@ -81,7 +84,7 @@ export function prepareRack4Core(rawConfig, name) {
       return line;
     }
     if (/^\s*description\b/i.test(line)) {
-      // These two peer labels refer to the other Rack 4 core's Po1 members.
+      // Peer descriptions use the established Rack 4 labels, independently of the local member.
       return line.replace(/(SW-BRU-CORE[12][_\s-]+)(?:Gi|GigabitEthernet)0\/0\/(47-48|47|48)(?![\d/])/gi,
         (_, peer, ports) => peer + 'Gi1/0/' + ports);
     }
@@ -111,7 +114,7 @@ export function prepareRack4Core(rawConfig, name) {
       throw Error('Rack 4 verwacht LACP uitsluitend op Gi0/0/47 en Gi0/0/48.');
     }
     if (/^[ \t]+\S/.test(line)) current?.push(command);
-    return line.replace(ETHERNET, targetPort);
+    return line.replace(ETHERNET, port => targetPort(port, member));
   });
   if (banner || !isRack4CoreName(name) || hostnames.length !== 1 || hostnames[0] !== name.trim().toUpperCase()) {
     throw Error('Rack 4 vereist de actuele configuratie van SW-BRU-CORE1 of SW-BRU-CORE2.');

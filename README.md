@@ -32,7 +32,7 @@ Bij S-CHI, S-NY, SW-BRU-ACC1 en SW-BRU-ACC2 staat het profiel **Catalyst 2960** 
 
 Voor deze vier bronnen zet het profiel de ontbrekende definitie van een gebruikt lab-VLAN vóór de interfacecommando’s. Het neemt bestaande VLAN-definities over en kan VLAN 10, 20, 100, 200, 999 en 1000 aanvullen. IOS kan die VLAN’s bij toepassing direct in `vlan.dat` bewaren. [Cisco IOS 15.0(2)SE](https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst2960/software/release/15-0_2_se/configuration/guide/scg2960/swvlan.pdf)
 
-De beide R5-cores bieden een **Rack 4**-voorvertoning wanneer de bron alle 48 fysieke interfaces heeft. Port-channel1 en de LACP-leden op 47/48 moeten de verwachte trunk-VLAN’s hebben. Poorten 25–46 moeten uitstaan in parkeer-VLAN 999. De knop voor fysieke overdracht is bij beide cores geblokkeerd.
+De beide R5-cores bieden een **Rack 4**-voorvertoning wanneer de bron alle 48 fysieke interfaces heeft. Vink het profiel aan en kies bij **Eerste poortcijfer** een waarde van 0 tot en met 4. De voorvertoning past de 48 poorten en hun IOS-verwijzingen meteen aan. Bij keuze 3 wordt `GigabitEthernet0/0/17` bijvoorbeeld `GigabitEthernet3/0/17`. De standaardkeuze is 1. Port-channel1 en de LACP-leden op 47/48 moeten de verwachte trunk-VLAN’s hebben. Poorten 25–46 moeten uitstaan in parkeer-VLAN 999. De knop voor fysieke overdracht is bij beide cores geblokkeerd.
 
 Bij een geslaagde overdracht of een IOS-weigering blijft de verbinding open voor handmatige controle. Op de losse Cisco-pagina open je voor een nieuwe overdracht opnieuw **Upload config** vanuit GNS3. **Verbreken** sluit de verbinding. **Upload stoppen**, een I/O-time-out of verlies van de poort sluit de verbinding en bewaakt de vrijgave.
 
