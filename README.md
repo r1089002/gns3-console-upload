@@ -36,6 +36,8 @@ Voor **SW-BRU-CORE1** en **SW-BRU-CORE2** vink je het **Rack 4**-profiel aan. Ki
 
 Staat de losse regel `ip cef` in de Rack 4-bron, dan vraagt de uploader met `show ip cef summary` de status op. Zodra IOS bevestigt dat IPv4 CEF al actief is, haalt de uploader die regel uit de verzendlijst. De uploadstatus vermeldt de overgeslagen opdracht.
 
+Bij een via de console bevestigde WS-C3750X-48P zet de uploader `negotiation auto` op de fysieke koperpoorten om naar `speed auto` en `duplex auto`.
+
 Bij een geslaagde overdracht of een IOS-weigering blijft de verbinding open voor handmatige controle. Op de losse Cisco-pagina open je voor een nieuwe overdracht opnieuw **Upload config** vanuit GNS3. **Verbreken** sluit de verbinding. **Upload stoppen**, een I/O-time-out of verlies van de poort sluit de verbinding en bewaakt de vrijgave.
 
 **Opslagopdrachten uit de config filteren** staat standaard aangevinkt. Uitvinken neemt `write memory` en `copy running-config startup-config` mee als deze in de opgehaalde bron staan. De uploader voert ze na `end` uit, zodat de fysieke switch de configuratie ook voor een herstart bewaart. Andere opslagvarianten blijven gefilterd.

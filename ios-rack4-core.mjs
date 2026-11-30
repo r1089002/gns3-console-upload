@@ -10,6 +10,11 @@ export function isRack4CoreName(value) {
   return typeof value === 'string' && CORES.has(value.trim().toUpperCase());
 }
 
+export function isCatalyst3750X48P(reply) {
+  const models = [...reply.matchAll(/^[ \t]*Model number[ \t]*:[ \t]*(\S+)[ \t]*\r?$/gmi)];
+  return models.length > 0 && models.every(([,model]) => /^WS-C3750X-48P(?:-[ELS])?$/i.test(model));
+}
+
 function targetPort(source, member) {
   const match = SOURCE_PORT.exec(source);
   const number = Number(match?.[1]);
@@ -59,13 +64,14 @@ function validateLayout(interfaces) {
   }
 }
 
-export function prepareRack4Core(rawConfig, name, member = 1) {
+export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P = false} = {}) {
   if (!Number.isInteger(member) || member < 0 || member > 4) {
     throw Error('Kies een eerste poortcijfer van 0 tot en met 4.');
   }
   const lines = rawConfig.replace(/\r\n?/g, '\n').split('\n');
   let banner = null;
   let current = null;
+  let negotiationChanges = 0;
   const hostnames = [];
   const interfaces = new Map();
   const converted = lines.map(line => {
@@ -102,8 +108,8 @@ export function prepareRack4Core(rawConfig, name, member = 1) {
       current = null;
       if (port === PO1 || Number.isInteger(port)) {
         if (interfaces.has(port)) throw Error('Rack 4 weigert dubbele interfaceblokken in de R5-bron.');
-        current = [];
-        interfaces.set(port, current);
+        current = {port, commands:[]};
+        interfaces.set(port, current.commands);
       }
     } else if (/^\S/.test(line)) {
       current = null;
@@ -113,12 +119,19 @@ export function prepareRack4Core(rawConfig, name, member = 1) {
     if (CHANNEL_GROUP.test(command) && !current) {
       throw Error('Rack 4 verwacht LACP uitsluitend op Gi0/0/47 en Gi0/0/48.');
     }
-    if (/^[ \t]+\S/.test(line)) current?.push(command);
+    const indent = /^[ \t]+(?=\S)/.exec(line)?.[0];
+    if (indent && current) {
+      current.commands.push(command);
+      if (catalyst3750X48P && Number.isInteger(current.port) && command === 'negotiation auto') {
+        negotiationChanges++;
+        return `${indent}speed auto\n${indent}duplex auto`;
+      }
+    }
     return line.replace(ETHERNET, port => targetPort(port, member));
   });
   if (banner || !isRack4CoreName(name) || hostnames.length !== 1 || hostnames[0] !== name.trim().toUpperCase()) {
     throw Error('Rack 4 vereist de actuele configuratie van SW-BRU-CORE1 of SW-BRU-CORE2.');
   }
   validateLayout(interfaces);
-  return { config: converted.join('\n') };
+  return {config:converted.join('\n'), negotiationChanges};
 }
