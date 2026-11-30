@@ -229,7 +229,7 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
  async function sendCommand(command,{exactPrompt,sensitive=false}={}){
   check();
   let reply;
-  try{reply=await exchange(command);}catch(error){
+  try{reply=sensitive?await exchange(command,{sensitive:true}):await exchange(command);}catch(error){
    if(sensitive)throw Error(`De SNMP-gebruikersregel kon niet worden bevestigd bij opdracht ${count+1}.`);
    throw timeoutAtCommand(error,count+1,command);
   }

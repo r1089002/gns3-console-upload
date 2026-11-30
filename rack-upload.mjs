@@ -1,6 +1,7 @@
 import { SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession } from './upload-serial.mjs?v=20261126-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
+import { boundSNMPCredentials, createSNMPEnvelope } from './upload-private-snmp.mjs?v=20261130-snmp-1';
 
 const $ = id => document.getElementById(id);
 const rackStatus = $('rack-status');
@@ -20,6 +21,7 @@ const errors = {
 };
 
 let origin, ticket, current, assetTimer, requestTimer, usb, closing = false;
+let privateSNMP = false;
 const devices = new Map();
 const buttons = new Map();
 
@@ -84,6 +86,7 @@ function renderRack(rack) {
 
 function detachPanel() {
   if (!current) return;
+  finishSNMP(current);
   current.observer?.disconnect();
   if (usb) {
     usb.session.onData = null;
@@ -92,6 +95,35 @@ function detachPanel() {
   const frame = current.frame;
   current = null;
   frame.remove();
+}
+
+function finishSNMP(selection, sealed) {
+  const target = selection.snmpRequest;
+  if (!target) return;
+  selection.snmpRequest = null;
+  clearTimeout(target.timer);
+  target.resolve(sealed);
+}
+
+async function readSNMP(selection, sourceHostname) {
+  if (selection !== current || closing || selection.pending) return null;
+  try {
+    const envelope = await createSNMPEnvelope();
+    if (selection !== current || closing) return null;
+    const id = crypto.randomUUID().replaceAll('-', '');
+    const sealed = await new Promise(resolve => {
+      finishSNMP(selection);
+      const timer = setTimeout(() => finishSNMP(selection), 16000);
+      selection.snmpRequest = {id, timer, resolve};
+      window.opener.postMessage({version:1,type:'rack-upload-snmp-request',ticket,
+        request:id,device:selection.entry.id,key:envelope.key}, origin);
+    });
+    const profile = await envelope.open(sealed);
+    return selection === current && !closing
+      ? boundSNMPCredentials(profile, selection.entry, sourceHostname) : null;
+  } catch {
+    return null;
+  }
 }
 
 function deliver(selection) {
@@ -138,6 +170,7 @@ function select(entry, allowPrevious = false) {
 
   const url = new URL(entry.kind === 'panos' ? './palo-upload.html' : './upload.html', location.href);
   url.searchParams.set('rack', '1');
+  if (entry.kind === 'cisco' && privateSNMP) url.searchParams.set('v', '20261130-snmp-1');
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');
   frame.title = `Upload config voor ${entry.name}`;
@@ -165,6 +198,8 @@ window.attachRackUploadPanel = (frameWindow, handlers) => {
   selection.observer.observe(app);
   return {
     name:selection.entry.name,
+    readSNMPCredentials:privateSNMP && selection.entry.kind === 'cisco'
+      ? hostname => readSNMP(selection, hostname) : undefined,
     ready() { deliver(selection); },
     update: updateButtons,
     celebrate() { if (selection === current && !closing) celebrateUpload(); },
@@ -214,11 +249,15 @@ window.addEventListener('message', event => {
     clearTimeout(assetTimer);
     origin = event.origin;
     ticket = data.ticket;
+    privateSNMP = data.privateSNMP === true;
     renderRack(data.rack);
     select(devices.get(data.initial));
   } else if (ticket && event.origin === origin && data.type === 'rack-upload-source' && data.ticket === ticket &&
       current?.request === data.request && current.entry.id === data.device) {
     finishSelection(current, data);
+  } else if (ticket && event.origin === origin && data.type === 'rack-upload-snmp' && data.ticket === ticket &&
+      current?.snmpRequest?.id === data.request && current.entry.id === data.device) {
+    finishSNMP(current, data.sealed);
   }
 });
 

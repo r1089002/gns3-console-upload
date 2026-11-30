@@ -1,13 +1,14 @@
 import {SERIAL_WRITES_ENABLED,SOURCE_ORIGINS} from './upload-settings.mjs?v=20261028-3';
-import {describeSNMP,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261126-1';
+import {describeSNMP,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261130-snmp-1';
 import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261126-1';
-import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage} from './upload-terminal.mjs?v=20261126-4';
+import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage} from './upload-terminal.mjs?v=20261130-snmp-1';
 import {isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261128-audit-1';
 import {prepareC8200L} from './ios-c8200l.mjs?v=20261126-2';
 import {isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261129-core-port-1';
 import {attachRackPanel} from './rack-panel.mjs?v=20261128-1';
 import {celebrateUpload} from './upload-confetti.mjs?v=20261128-1';
 import {showCacheVerification} from './cache-verification.mjs?v=20261128-audit-1';
+import {maskedSNMPPreview} from './upload-private-snmp.mjs?v=20261130-snmp-1';
 const $=id=>document.getElementById(id);let job=null,origin=null,accept=null,source=null,session=null,cleanupPending=false,ended=false,busy=false,operation=null,confirmed=0,receivedAt=null,ageTimer=null,ageMinute=-1;
 const saveFilter=$('hide-save-commands');
 const routingFilter=$('filter-no-ip-routing');
@@ -20,6 +21,7 @@ const snmpFilter=$('snmp-profile');
 const snmpAuth=$('snmp-auth');
 const snmpPriv=$('snmp-priv');
 let snmpDescription=null;
+let snmpFill='',snmpGeneration=0;
 const routerName = /^R-/i;
 routingFilter.checked=false;
 catalystFilter.checked=false;
@@ -83,7 +85,7 @@ function updateSend(){
  catalystFilter.disabled=c8200lFilter.disabled=rack4Filter.disabled=busy||cleanupPending;
  rack4Member.disabled=rack4Filter.disabled||!rack4Filter.checked||!isRack4Source();
  snmpFilter.disabled=!snmpDescription||busy||cleanupPending;
- snmpAuth.disabled=snmpPriv.disabled=snmpFilter.disabled||!snmpFilter.checked;
+ snmpAuth.disabled=snmpPriv.disabled=snmpFilter.disabled||!snmpFilter.checked||snmpFill==='loading';
  snmpAuth.setAttribute('aria-invalid',String(Boolean(snmpAuth.value&&!authReady)));
  snmpPriv.setAttribute('aria-invalid',String(Boolean(snmpPriv.value&&!privReady)));
 }
@@ -161,16 +163,30 @@ function selectedUpload(){
   ?prepareRunning(source.rawConfig,{excludeNoIpRouting,excludeVirtualSNMPEngineId}) :source;
 }
 function renderSNMPPreview() {
- const preview = snmpDescription && describeSNMP(source, {
-  auth: snmpAuth.value || '<authenticatiesleutel>',
-  priv: snmpPriv.value || '<encryptiesleutel>',
- });
- $('snmp-preview').textContent = preview?.lines.join('\n') || '';
+ $('snmp-preview').textContent = maskedSNMPPreview(source);
 }
 function clearSNMPCredentials() {
+ snmpGeneration++;
+ snmpFill = '';
  snmpAuth.value = '';
  snmpPriv.value = '';
- renderSNMPPreview();
+}
+async function fillSNMPCredentials() {
+ if (!rackPanel?.readSNMPCredentials || !source || !snmpDescription) return;
+ const generation = ++snmpGeneration;
+ const selected = source;
+ snmpFill = 'loading';
+ renderSNMP();
+ updateSend();
+ const keys = await rackPanel.readSNMPCredentials(selected.hostname);
+ if (leaving || generation !== snmpGeneration || selected !== source || !snmpFilter.checked) return;
+ if (keys) {
+  snmpAuth.value = keys.auth;
+  snmpPriv.value = keys.priv;
+ }
+ snmpFill = keys ? 'ready' : 'unavailable';
+ renderSNMP();
+ updateSend();
 }
 function renderSNMP(){
  snmpDescription=source?describeSNMP(source):null;
@@ -185,8 +201,14 @@ function renderSNMP(){
  renderSNMPPreview();
  const note=$('snmp-note');
  if(!snmpDescription) note.textContent='Voor deze bron is geen compleet SNMPv3-profiel beschikbaar.';
- else if(snmpFilter.checked) note.textContent='Vul de twee SNMPv3-sleutels voor dit toestel in. Gebruik per sleutel 8 tot 64 tekens met letters, cijfers, !, _ of -.'
-  +(snmpDescription.excludesEngineId?' Het fysieke Cisco-toestel behoudt zijn eigen SNMP Engine ID.':'');
+ else if(snmpFilter.checked) {
+  const manual = 'Vul de twee SNMPv3-sleutels voor dit toestel in.';
+  const messages = {loading:`SNMPv3-profiel ophalen voor ${source.name}…`,
+   ready:`Authenticatie- en encryptiesleutel klaargezet voor ${source.name}.`,
+   unavailable:`Automatisch invullen niet beschikbaar. ${manual}`};
+  note.textContent=(messages[snmpFill] || manual)
+   +(snmpDescription.excludesEngineId?' Het fysieke Cisco-toestel behoudt zijn eigen SNMP Engine ID.':'');
+ }
  else note.textContent='Vink aan om de Zabbix-gebruiker mee te sturen.';
 }
 function renderUploadConfig(){
@@ -283,6 +305,7 @@ window.addEventListener('message',e=>{
 });
 
 function applySource(data, {source:sourceType, capturedAt, verification}) {
+  clearSNMPCredentials();
   source = data;
   const saved = sourceType === 'saved-cache';
   if (saved) {
@@ -715,6 +738,7 @@ $('send').onclick = async event => {
  try {
   const exchange = async (command, options) => {
    if (command === 'configure terminal') configurationStarted = true;
+   if (options?.sensitive) transcript.protectSNMPUpload();
    const reply = await owned.exchange(command, {
     acceptAdditionalPrompt: reply => Boolean(iosReplyPrompt(reply)) || options?.acceptAdditionalPrompt?.(reply)
    });
@@ -813,9 +837,11 @@ snmpFilter.onchange = () => {
  if(!snmpFilter.checked)clearSNMPCredentials();
  renderUploadConfig();
  updateSend();
+ if(snmpFilter.checked)void fillSNMPCredentials();
 };
 snmpAuth.oninput = snmpPriv.oninput = () => {
- renderSNMPPreview();
+ snmpFill='';
+ renderSNMP();
  updateSend();
 };
 $('cancel').onclick = () => {
