@@ -1,7 +1,7 @@
 import {SERIAL_WRITES_ENABLED,SOURCE_ORIGINS} from './upload-settings.mjs?v=20261028-3';
 import {describeSNMP,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261130-snmp-1';
 import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261126-1';
-import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage} from './upload-terminal.mjs?v=20261130-snmp-1';
+import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage,iosOutputPage} from './upload-terminal.mjs?v=20261130-ios-pagination-1';
 import {isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261128-audit-1';
 import {prepareC8200L} from './ios-c8200l.mjs?v=20261126-2';
 import {isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261129-core-port-1';
@@ -711,13 +711,32 @@ async function verifyC8200L(exchange) {
  }
 }
 
+async function readIOSPages(session, command, signal) {
+ const deadline = performance.now() + session.operationMs;
+ const pageOrPrompt = response => {
+  const {lines, more} = iosOutputPage(response);
+  return more || Boolean(iosReplyPrompt(lines.join('\n')));
+ };
+ const pages = [];
+ let input = command + '\r';
+ for (;;) {
+  if (signal.aborted) throw Error('Upload gestopt.');
+  const timeoutMs = deadline - performance.now();
+  if (timeoutMs <= 0) throw Error('De uitvoer van de IOS-controle bleef onvolledig.');
+  const reply = await session.exchangeInput(input, pageOrPrompt, {timeoutMs});
+  const {lines, more} = iosOutputPage(reply);
+  pages.push(lines.join('\n'));
+  if (!more) return pages.join('\n');
+  input = ' ';
+ }
+}
+
 async function verifyRack4Core(exchange, member) {
  const prefix=`Gi${member}/0/`;
  const rows=new RegExp(`^[ \\t]*(?:Gi|GigabitEthernet)${member}/0/(\\d+)[ \\t]+`,'gim');
  const ports=new Set();
- // Each group fits the normal IOS terminal page without changing console settings.
  for(const range of ['[1-9]|1[0-6]','1[7-9]|2[0-9]|3[0-2]','3[3-9]|4[0-8]']){
-  const reply=await exchange(`show interfaces status | include ^(Gi|GigabitEthernet)${member}/0/(${range})[ ]`);
+  const reply=await exchange(`show interfaces status | include ^(Gi|GigabitEthernet)${member}/0/(${range})[ ]`,{pagedRead:true});
   for(const [,port] of reply.matchAll(rows)){
    if(Number(port)>=1&&Number(port)<=48)ports.add(Number(port));
   }
@@ -725,7 +744,7 @@ async function verifyRack4Core(exchange, member) {
  if(ports.size!==48){
   throw Error(`De console toont niet alle poorten van ${prefix}1 t/m ${prefix}48. Controleer Eerste poortcijfer en de consolekabel.`);
  }
- const routing=await exchange('show ip ospf | include Routing Process');
+ const routing=await exchange('show ip ospf | include Routing Process',{pagedRead:true});
  if(/(?:^|[\r\n])\s*%\s*(?:Invalid|Incomplete|Ambiguous|Authorization|Unrecognized|Error)/i.test(routing)){
   throw Error('Dit Rack 4-profiel vereist IOS met OSPF. Het toestel accepteert de OSPF-uitlezing niet.');
  }
@@ -762,9 +781,11 @@ $('send').onclick = async event => {
    if(signal.aborted) throw Error('Upload gestopt.');
    if (command === 'configure terminal') configurationStarted = true;
    if (options?.sensitive) transcript.protectSNMPUpload();
-   const reply = await owned.exchange(command, {
-    acceptAdditionalPrompt: reply => Boolean(iosReplyPrompt(reply)) || options?.acceptAdditionalPrompt?.(reply)
-   });
+   const reply = options?.pagedRead
+    ? await readIOSPages(owned, command, signal)
+    : await owned.exchange(command, {
+      acceptAdditionalPrompt: reply => Boolean(iosReplyPrompt(reply)) || options?.acceptAdditionalPrompt?.(reply)
+     });
    if (verifyPrompt && !configurationStarted) {
     const currentPrompt = iosReplyPrompt(reply);
     if (currentPrompt !== boundPrompt || (rackPanel && !rackPanel.allowsHostname(iosHostname(currentPrompt)))) {

@@ -43,8 +43,8 @@ export function iosCompletionOutput(reply, prompt, input, completed) {
   }).join('\n');
 }
 
-/** Read one page of context help and identify IOS's pager or command redraw. */
-export function iosHelpPage(reply, prompt, prefix) {
+/** Clean one page of IOS output, including the erase sequence before a new page. */
+export function iosOutputPage(reply) {
   const pagerErase = /^[\x08\x7f](?:[ \x08\x7f]*[\x08\x7f])?/;
   const lines = reply.split(/[\r\n]+/).map(line => withoutControlSequences(line.replace(pagerErase, '')));
   while (lines.at(-1)?.trim() === '') lines.pop();
@@ -53,7 +53,15 @@ export function iosHelpPage(reply, prompt, prefix) {
   const more = pager.test(last);
   if (more) {
     lines[lines.length - 1] = last.replace(pager, '').trimEnd();
-  } else {
+  }
+  return {lines, more};
+}
+
+/** Read one page of context help and identify IOS's pager or command redraw. */
+export function iosHelpPage(reply, prompt, prefix) {
+  const {lines, more} = iosOutputPage(reply);
+  if (!more) {
+    const last = lines.at(-1)?.trimEnd() ?? '';
     if (lines.length < 2 || !last.startsWith(prompt) || last.slice(prompt.length).trim() !== prefix.trim()) return null;
     lines.pop();
   }
