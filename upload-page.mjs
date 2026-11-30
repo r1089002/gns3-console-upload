@@ -1,5 +1,5 @@
 import {SERIAL_WRITES_ENABLED,SOURCE_ORIGINS} from './upload-settings.mjs?v=20261028-3';
-import {describeSNMP,iosIPv4CefRunning,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261130-snmp-log-1';
+import {describeSNMP,iosIPv4CefRunning,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261130-snmp-activation-1';
 import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261126-1';
 import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage,iosOutputPage} from './upload-terminal.mjs?v=20261130-snmp-log-1';
 import {hasNamedNtpAcl,identifyCatalyst2960,isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261130-c2960-legacy-1';

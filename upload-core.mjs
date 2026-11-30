@@ -81,6 +81,7 @@ async function readSNMPUser(exchange,prompt){
  const echo=lines.shift();
  if(echo!==SNMP_LOOKUP&&!(echo?.startsWith(prompt)&&echo.slice(prompt.length).trimStart()===SNMP_LOOKUP))throw Error(message);
  if(!lines.length) return 'missing';
+ if(lines.length===1&&/^%[ \t]*SNMP agent not enabled$/i.test(lines[0]))return 'disabled';
  const fields=new Map();
  for(const line of lines){
   const match=/^(user name|engine id|storage-type|authentication protocol|privacy protocol|group[- ]name|rowstatus):[ \t]*(.+)$/i.exec(line);
@@ -243,9 +244,10 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
  if(/^[\w.-]+>$/.test(prompt))throw Error('De console staat op een IOS-prompt met >. Typ enable in de fysieke console tot je de gewone #‑prompt ziet.');
  if(CONFIG_PROMPT.test(prompt))throw Error('De console staat in een configuratiemodus. Typ end in de fysieke console tot je de gewone #‑prompt ziet.');
  if(!EXEC_PROMPT.test(prompt))throw Error('Het fysieke toestel moet op een normale IOS-prompt met # staan. Controleer de gekozen COM-poort en de aanmelding.');
- let addUser=false;
- if(snmpProfile){check();addUser=await readSNMPUser(exchange,prompt)==='missing';}
- const total=send.length+saveCommands.length+(addUser?3:0);
+ check();
+ const snmpBefore=snmpProfile?await readSNMPUser(exchange,prompt):null;
+ let addUser=snmpBefore==='missing'||snmpBefore==='disabled';
+ let total=send.length+saveCommands.length+(addUser?3:0);
  async function sendCommand(command,{exactPrompt,sensitive=false,rangeStep=false}={}){
   check();
   let reply;
@@ -286,6 +288,16 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
  }
  if(snmpProfile){
   if(tail!==`${plan.hostname}#`)throw Error('De ingestelde hostname kon niet worden bevestigd voor het SNMP-profiel.');
+  check();
+  // A disabled agent may still have an existing user that becomes visible after the base settings.
+  const afterActivation=snmpBefore==='disabled'?await readSNMPUser(exchange,tail):null;
+  check();
+  if(afterActivation==='disabled')throw Error('De SNMP-agent bleef uitgeschakeld na de basisconfiguratie.');
+  if(afterActivation==='matching'){
+   addUser=false;
+   total-=3;
+   onProgress(count,total);
+  }
   if(addUser){
    const configPrompt=`${tail.slice(0,-1)}(config)#`;
    await sendCommand('configure terminal',{exactPrompt:configPrompt});
@@ -293,7 +305,7 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
    await sendCommand('end',{exactPrompt:tail});
   }
   check();
-  if(await readSNMPUser(exchange,tail)!=='matching')throw Error('De SNMP-gebruikersregel werd achteraf niet bevestigd. Controleer de fysieke console.');
+  if(afterActivation!=='matching'&&await readSNMPUser(exchange,tail)!=='matching')throw Error('De SNMP-gebruikersregel werd achteraf niet bevestigd. Controleer de fysieke console.');
   check();
   onSNMPVerified?.({username:SNMP_USER,created:addUser});
  }
