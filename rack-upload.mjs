@@ -7,6 +7,7 @@ const $ = id => document.getElementById(id);
 const rackStatus = $('rack-status');
 const previous = $('use-previous');
 const token = /^[a-f0-9]{32}$/;
+const launch = new URLSearchParams(location.search).get('launch');
 const deviceId = /^[a-f0-9-]{36}$/;
 const hostname = /^[a-z0-9][a-z0-9.-]{0,79}$/i;
 const normalize = name => name.toUpperCase() === 'R-CHI' ? 'R-CHI1' : name.toUpperCase();
@@ -170,7 +171,8 @@ function select(entry, allowPrevious = false) {
 
   const url = new URL(entry.kind === 'panos' ? './palo-upload.html' : './upload.html', location.href);
   url.searchParams.set('rack', '1');
-  url.searchParams.set('v', '20261130-core-preview-1');
+  url.searchParams.set('v', '20261130-rack-launch-1');
+  if (token.test(launch)) url.searchParams.set('launch', launch);
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');
   frame.title = `Upload config voor ${entry.name}`;
