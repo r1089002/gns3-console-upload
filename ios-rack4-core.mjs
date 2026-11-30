@@ -6,6 +6,10 @@ const PO1 = 'Port-channel1';
 const PO1_MEMBERS = new Set([47, 48]);
 const CHANNEL_GROUP = /^(?:no )?channel-group(?: |$)/;
 const CATALYST_ABSENT_MODES = new Set(['control-plane', 'line aux 0']);
+const PARKING_SETTINGS = ['switchport access vlan 999', 'switchport mode access', 'shutdown'];
+const PARKING_RANGE_SETTINGS = new Set([
+  ...PARKING_SETTINGS, 'switchport nonegotiate', 'speed auto', 'duplex auto', 'no lldp transmit', 'no lldp receive',
+]);
 
 export function isRack4CoreName(value) {
   return typeof value === 'string' && CORES.has(value.trim().toUpperCase());
@@ -74,6 +78,39 @@ function hasModeSettings(lines, headerIndex) {
   return false;
 }
 
+function compactParkingRanges(lines, ports, member) {
+  const groups = [];
+  for (const {port, index} of ports) {
+    let end = index + 1;
+    while (end < lines.length && !/^\S/.test(lines[end])) end++;
+    const settings = lines.slice(index + 1, end).join('\n').split('\n').map(line => line.trim()).filter(Boolean);
+    if (!PARKING_SETTINGS.every(setting => settings.includes(setting)) ||
+        settings.some(setting => !PARKING_RANGE_SETTINGS.has(setting) && !/^description[ \t]+\S/.test(setting))) continue;
+
+    let next = end;
+    while (next < lines.length && /^[ \t]*!?[ \t]*$/.test(lines[next])) next++;
+    if (next < lines.length && !/^[^\s!]/.test(lines[next])) continue;
+    const key = settings.join('\n');
+    const previous = groups.at(-1);
+    if (previous?.next === index && previous.last + 1 === port && previous.key === key) {
+      Object.assign(previous, {last:port, end, next});
+    } else {
+      groups.push({first:port,last:port,start:index,end,next,key,settings});
+    }
+  }
+
+  const ranges = [];
+  for (const group of groups.reverse()) {
+    const {first,last,start,end,settings} = group;
+    if (first === last) continue;
+    const command = `interface range GigabitEthernet${member}/0/${first} - ${last}`;
+    const commandsSaved = (last - first) * (settings.length + 1) - 1;
+    lines.splice(start, end - start, command, ...settings.map(setting => ' ' + setting), 'exit');
+    ranges.unshift({command,commandsSaved});
+  }
+  return ranges;
+}
+
 export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P = false} = {}) {
   if (!Number.isInteger(member) || member < 0 || member > 4) {
     throw Error('Kies een eerste poortcijfer van 0 tot en met 4.');
@@ -86,6 +123,7 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
   const omittedEmptySections = [];
   const hostnames = [];
   const interfaces = new Map();
+  const physicalPorts = [];
   const converted = lines.map((line, index) => {
     if (banner) {
       if (line.includes(banner)) banner = null;
@@ -122,6 +160,7 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
         if (interfaces.has(port)) throw Error('Rack 4 weigert dubbele interfaceblokken in de R5-bron.');
         current = {port, commands:[]};
         interfaces.set(port, current.commands);
+        if (Number.isInteger(port)) physicalPorts.push({port,index});
       }
     } else if (/^\S/.test(line)) {
       current = null;
@@ -158,5 +197,6 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
     throw Error('Rack 4 vereist de actuele configuratie van SW-BRU-CORE1 of SW-BRU-CORE2.');
   }
   validateLayout(interfaces);
-  return {config:converted.join('\n'), negotiationChanges, omittedEmptySections, omittedNoIPv6Cef};
+  const parkingRanges = catalyst3750X48P ? compactParkingRanges(converted, physicalPorts, member) : [];
+  return {config:converted.join('\n'), negotiationChanges, omittedEmptySections, omittedNoIPv6Cef, parkingRanges};
 }

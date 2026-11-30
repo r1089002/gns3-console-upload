@@ -246,14 +246,18 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
  let addUser=false;
  if(snmpProfile){check();addUser=await readSNMPUser(exchange,prompt)==='missing';}
  const total=send.length+saveCommands.length+(addUser?3:0);
- async function sendCommand(command,{exactPrompt,sensitive=false}={}){
+ async function sendCommand(command,{exactPrompt,sensitive=false,rangeStep=false}={}){
   check();
   let reply;
   try{reply=sensitive?await exchange(command,{sensitive:true}):await exchange(command);}catch(error){
    if(sensitive)throw Error(`De SNMP-gebruikersregel kon niet worden bevestigd bij opdracht ${count+1}.`);
    throw timeoutAtCommand(error,count+1,command);
   }
-  if(IOS_ERROR.test(reply)){
+  const rangeRejected=rangeStep&&reply.split(/[\r\n]+/).some(line=>{
+   const message=line.trim();
+   return message.startsWith('%')&&!IOS_SYSLOG.test(message);
+  });
+  if(IOS_ERROR.test(reply)||rangeRejected){
    const label=DISPLAYABLE_IOS_ERRORS.has(command)?` (${command})`:'';
    if(sensitive)throw Error(`IOS weigerde de SNMP-gebruikersregel bij opdracht ${count+1}.`);
    throw Error(`IOS weigerde opdracht ${count+1}${label}.`);
@@ -268,7 +272,18 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
   return tail;
  }
  let tail=prompt;
- for(const command of send)tail=await sendCommand(command);
+ const rangeHeaders=new Set((plan.parkingRanges??[]).map(range=>range.command));
+ let rangePrompt;
+ for(const command of send){
+  const entersRange=rangeHeaders.has(command);
+  const exitsRange=rangePrompt&&command==='exit';
+  let exactPrompt=rangePrompt;
+  if(entersRange)exactPrompt=tail.split('(')[0]+'(config-if-range)#';
+  if(exitsRange)exactPrompt=rangePrompt.replace('(config-if-range)','(config)');
+  tail=await sendCommand(command,{exactPrompt,rangeStep:entersRange||Boolean(rangePrompt)});
+  if(entersRange)rangePrompt=tail;
+  if(exitsRange)rangePrompt=undefined;
+ }
  if(snmpProfile){
   if(tail!==`${plan.hostname}#`)throw Error('De ingestelde hostname kon niet worden bevestigd voor het SNMP-profiel.');
   if(addUser){
