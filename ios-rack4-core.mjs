@@ -5,6 +5,7 @@ const BANNER = /^banner\s+\S+\s+(\^[A-Za-z@\[\]\\^_?]|.)(.*)$/i;
 const PO1 = 'Port-channel1';
 const PO1_MEMBERS = new Set([47, 48]);
 const CHANNEL_GROUP = /^(?:no )?channel-group(?: |$)/;
+const CATALYST_ABSENT_MODES = new Set(['control-plane', 'line aux 0']);
 
 export function isRack4CoreName(value) {
   return typeof value === 'string' && CORES.has(value.trim().toUpperCase());
@@ -64,6 +65,15 @@ function validateLayout(interfaces) {
   }
 }
 
+function hasModeSettings(lines, headerIndex) {
+  for (let index = headerIndex + 1; index < lines.length; index++) {
+    const line = lines[index];
+    if (!line.trim() || /^[ \t]+!/.test(line)) continue;
+    return /^[ \t]/.test(line);
+  }
+  return false;
+}
+
 export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P = false} = {}) {
   if (!Number.isInteger(member) || member < 0 || member > 4) {
     throw Error('Kies een eerste poortcijfer van 0 tot en met 4.');
@@ -72,9 +82,11 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
   let banner = null;
   let current = null;
   let negotiationChanges = 0;
+  let omittedNoIPv6Cef = false;
+  const omittedEmptySections = [];
   const hostnames = [];
   const interfaces = new Map();
-  const converted = lines.map(line => {
+  const converted = lines.map((line, index) => {
     if (banner) {
       if (line.includes(banner)) banner = null;
       return line;
@@ -116,6 +128,19 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
     }
 
     const command = line.trim().replace(/[ \t]+/g, ' ').toLowerCase();
+    if (catalyst3750X48P && /^\S/.test(line)) {
+      if (CATALYST_ABSENT_MODES.has(command)) {
+        if (hasModeSettings(lines, index)) {
+          throw Error(`De bron bevat instellingen onder ${command}. Dit Rack 4-profiel ondersteunt die modus niet op de Catalyst 3750-X.`);
+        }
+        omittedEmptySections.push(command);
+        return '';
+      }
+      if (command === 'no ipv6 cef') {
+        omittedNoIPv6Cef = true;
+        return '';
+      }
+    }
     if (CHANNEL_GROUP.test(command) && !current) {
       throw Error('Rack 4 verwacht LACP uitsluitend op Gi0/0/47 en Gi0/0/48.');
     }
@@ -133,5 +158,5 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
     throw Error('Rack 4 vereist de actuele configuratie van SW-BRU-CORE1 of SW-BRU-CORE2.');
   }
   validateLayout(interfaces);
-  return {config:converted.join('\n'), negotiationChanges};
+  return {config:converted.join('\n'), negotiationChanges, omittedEmptySections, omittedNoIPv6Cef};
 }

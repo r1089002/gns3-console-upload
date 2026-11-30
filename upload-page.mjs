@@ -4,7 +4,7 @@ import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261126-1
 import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage,iosOutputPage} from './upload-terminal.mjs?v=20261130-ios-pagination-1';
 import {isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261128-audit-1';
 import {prepareC8200L} from './ios-c8200l.mjs?v=20261126-2';
-import {isCatalyst3750X48P,isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261130-core-negotiation-1';
+import {isCatalyst3750X48P,isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261130-core-modes-1';
 import {attachRackPanel} from './rack-panel.mjs?v=20261130-core-upload-1';
 import {celebrateUpload} from './upload-confetti.mjs?v=20261128-1';
 import {showCacheVerification} from './cache-verification.mjs?v=20261128-audit-1';
@@ -147,9 +147,10 @@ function selectedUpload({excludeIpCef=false,catalyst3750X48P=false}={}){
  const excludeVirtualSNMPEngineId=Boolean(snmpFilter.checked&&snmpDescription?.excludesEngineId);
  if(rack4Filter.checked){
   const member=Number(rack4Member.value||NaN);
-  const rack4=prepareRack4Core(source.rawConfig,source.name,member,{catalyst3750X48P});
-  const plan=prepareRunning(rack4.config,{excludeVirtualSNMPEngineId,excludeVersionHeader:true,excludeIpCef});
-  return {...plan,rack4Member:member,negotiationChanges:rack4.negotiationChanges};
+  const {config, negotiationChanges, omittedEmptySections, omittedNoIPv6Cef} =
+    prepareRack4Core(source.rawConfig,source.name,member,{catalyst3750X48P});
+  const plan=prepareRunning(config,{excludeVirtualSNMPEngineId,excludeVersionHeader:true,excludeIpCef});
+  return {...plan,rack4Member:member,negotiationChanges,omittedEmptySections,omittedNoIPv6Cef};
  }
  if(c8200lFilter.checked){
   const router=prepareC8200L(source.rawConfig);
@@ -798,15 +799,17 @@ $('send').onclick = async event => {
   };
   if(plan.rack4Member!==undefined){
    await verifyRack4Core(exchange,plan.rack4Member);
-   const needsNegotiationCheck=plan.commands.some(command=>/^negotiation[ \t]+auto$/i.test(command));
-   const catalyst3750X48P=needsNegotiationCheck&&isCatalyst3750X48P(await exchange('show version | include ^Model number',{pagedRead:true}));
+   const catalyst3750X48P=isCatalyst3750X48P(await exchange('show version | include ^Model number',{pagedRead:true}));
    const excludeIpCef=plan.canSkipIpCef&&iosIPv4CefRunning(await exchange('show ip cef summary',{pagedRead:true}));
    if(catalyst3750X48P||excludeIpCef){
     if(signal.aborted)throw Error('Upload gestopt.');
     renderUploadConfig({catalyst3750X48P,excludeIpCef});
+    if(!uploadPlan)throw Error($('rack4-core-note').textContent);
     plan=uploadPlan;
     if(excludeIpCef)planNotes.push('ip cef overgeslagen omdat IPv4 CEF al actief is.');
     if(plan.negotiationChanges)planNotes.push(`Automatische snelheid en duplex ingesteld in de verzendlijst voor ${plan.negotiationChanges} Catalyst 3750-X-poorten.`);
+    if(plan.omittedEmptySections.length)planNotes.push(`Lege bronblokken overgeslagen: ${plan.omittedEmptySections.join(', ')}.`);
+    if(plan.omittedNoIPv6Cef)planNotes.push('IPv6 CEF blijft op dit model aan.');
     if(planNotes.length)status(planNotes.join(' '));
    }
   }
