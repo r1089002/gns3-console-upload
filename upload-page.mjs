@@ -1,5 +1,5 @@
 import {SERIAL_WRITES_ENABLED,SOURCE_ORIGINS} from './upload-settings.mjs?v=20261028-3';
-import {describeSNMP,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261130-snmp-1';
+import {describeSNMP,iosIPv4CefRunning,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261130-core-cef-1';
 import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261126-1';
 import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage,iosOutputPage} from './upload-terminal.mjs?v=20261130-ios-pagination-1';
 import {isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261128-audit-1';
@@ -142,13 +142,14 @@ function renderConsole() {
  updateSend();
  rackPanel?.update();
 }
-function selectedUpload(){
+function selectedUpload({excludeIpCef=false}={}){
  const excludeNoIpRouting=Boolean(routingFilter.checked&&source.noIpRoutingCount);
  const excludeVirtualSNMPEngineId=Boolean(snmpFilter.checked&&snmpDescription?.excludesEngineId);
  if(rack4Filter.checked){
   const member=Number(rack4Member.value||NaN);
   const rack4=prepareRack4Core(source.rawConfig,source.name,member);
-  return {...prepareRunning(rack4.config,{excludeVirtualSNMPEngineId,excludeVersionHeader:true}),rack4Member:member};
+  const plan=prepareRunning(rack4.config,{excludeVirtualSNMPEngineId,excludeVersionHeader:true,excludeIpCef});
+  return {...plan,rack4Member:member};
  }
  if(c8200lFilter.checked){
   const router=prepareC8200L(source.rawConfig);
@@ -213,7 +214,7 @@ function renderSNMP(){
  }
  else note.textContent='Vink aan om de Zabbix-gebruiker mee te sturen.';
 }
-function renderUploadConfig(){
+function renderUploadConfig({excludeIpCef=false}={}){
  uploadPlan=null;
  const router = isRouterSource();
  const rack4 = isRack4Source();
@@ -235,7 +236,7 @@ function renderUploadConfig(){
  const routerNote=$('c8200l-note');
  routerNote.textContent='Het Rack 4-profiel vertaalt Gi0/0 t/m Gi0/3 naar Gi0/0/0 t/m Gi0/0/3. Het toestelmodel en de IOS XE-versie worden vóór de upload gecontroleerd.';
  try {
-  uploadPlan=selectedUpload();
+  uploadPlan=selectedUpload({excludeIpCef});
  } catch(error) {
   if(!c8200lFilter.checked&&!rack4Filter.checked)throw error;
   const note=rack4Filter.checked?rack4Note:routerNote;
@@ -752,7 +753,7 @@ async function verifyRack4Core(exchange, member) {
 
 $('send').onclick = async event => {
  if (!event.isTrusted || $('send').disabled || !session || !source || leaving) return;
- const plan = uploadPlan;
+ let plan = uploadPlan;
  const verifyPrompt = Boolean(rackPanel) || plan.rack4Member !== undefined;
  const boundPrompt = transcript.prompt;
  const owned = session;
@@ -765,6 +766,7 @@ $('send').onclick = async event => {
  let outcome = 'done';
  let message;
  let configurationStarted = false;
+ let ipCefSkipped = false;
  consoleInput.value = '';
  resetHistoryNavigation();
  transcript.beginUpload(source.hostname);
@@ -796,6 +798,16 @@ $('send').onclick = async event => {
   };
   if(plan.rack4Member!==undefined){
    await verifyRack4Core(exchange,plan.rack4Member);
+   if(plan.canSkipIpCef){
+    const cef=await exchange('show ip cef summary',{pagedRead:true});
+    if(iosIPv4CefRunning(cef)){
+     if(signal.aborted)throw Error('Upload gestopt.');
+     renderUploadConfig({excludeIpCef:true});
+     plan=uploadPlan;
+     ipCefSkipped=true;
+     status('IPv4 CEF is al actief. ip cef wordt overgeslagen.');
+    }
+   }
   }
   if(plan.c8200lChanges){
    await verifyC8200L(exchange);
@@ -834,7 +846,7 @@ $('send').onclick = async event => {
   $('stop').hidden = true;
   if (!leaving) {
    phase(outcome, outcome === 'done' ? 'Upload voltooid' : outcome === 'stopped' ? 'Gestopt' : 'Upload onderbroken');
-   status(message);
+   status(ipCefSkipped ? `${message} ip cef overgeslagen omdat IPv4 CEF al actief is.` : message);
    if (consoleState === 'open') showPromptHint();
    renderUploadConfig();
    renderConsole();

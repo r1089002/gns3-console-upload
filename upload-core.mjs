@@ -37,6 +37,10 @@ export function iosReplyPrompt(reply){
  return /^[\w.-]+(?:\([\w/-]+\))?[#>]$/.test(tail)?tail:null;
 }
 
+export function iosIPv4CefRunning(reply){
+ return iosReplyLines(reply).some(line=>/^(?:(?:IPv4|IP) )?CEF is enabled(?: for distributed)? and running$/i.test(line));
+}
+
 function snmpUserCommand(auth,priv){
  return `snmp-server user ${SNMP_USER} ${SNMP_GROUP} v3 auth sha ${auth} priv aes 128 ${priv}`;
 }
@@ -127,7 +131,7 @@ function timeoutAtCommand(error,number,command){
  return Object.assign(Error(`${error.message} Opdracht ${number}${label} is niet bevestigd.`,{cause:error}),{code:error.code});
 }
 
-export function prepareRunning(raw,{excludeNoIpRouting=false,excludeVirtualSNMPEngineId=false,excludeVersionHeader=false}={}){
+export function prepareRunning(raw,{excludeNoIpRouting=false,excludeVirtualSNMPEngineId=false,excludeVersionHeader=false,excludeIpCef=false}={}){
  if(typeof raw!=='string'||raw.length>2*1024*1024||INVALID_WIRE_CHAR.test(raw.replace(/\r/g,'')))throw Error('Geen geldige tekstconfig ontvangen.');
  if(/^\s*</.test(raw)||/\b(?:MASKED|REDACTED|CHANGEME)\b|<(?:PASSWORD|SECRET|COMMUNITY|SNMP[^>]*)>/i.test(raw))throw Error('Dit is XML, een template of een gemaskeerde export.');
  const lines=raw.replace(/\r\n?/g,'\n').split('\n');let i=0;
@@ -143,6 +147,8 @@ export function prepareRunning(raw,{excludeNoIpRouting=false,excludeVirtualSNMPE
  const noIpRoutingCommands=new Set();
  const snmpEngineIdCommands=new Set();
  const compressionCommands=new Set();
+ const plainIpCefCommands=new Map();
+ let disablesIpCef=false;
  let hostname=null;
  for(;i<lines.length;i++){
   const line=lines[i].trim();if(!line||line.startsWith('!'))continue;
@@ -169,6 +175,11 @@ export function prepareRunning(raw,{excludeNoIpRouting=false,excludeVirtualSNMPE
     excludedLinesWithSaves.add(i);
    }
   }
+  const cefSetting=/^(no[ \t]+)?ip[ \t]+cef([ \t]+distributed)?[ \t]*$/i.exec(lines[i]);
+  if(cefSetting){
+   if(cefSetting[1])disablesIpCef=true;
+   else if(!cefSetting[2])plainIpCefCommands.set(commands.length,i);
+  }
   if(SNMP_ENGINE.test(line)){
    snmpEngineIdCommands.add(commands.length);
    if(excludeVirtualSNMPEngineId){excludedLines.add(i);excludedLinesWithSaves.add(i);}
@@ -190,10 +201,19 @@ export function prepareRunning(raw,{excludeNoIpRouting=false,excludeVirtualSNMPE
   commands.push(line);
  }
  if(!hostname||!endsInConfigEnd(commands))throw Error('De running-config heeft geen geldige afsluiting.');
+ const canSkipIpCef=plainIpCefCommands.size>0&&!disablesIpCef;
+ const skipIpCef=excludeIpCef&&canSkipIpCef;
+ if(skipIpCef){
+  for(const lineIndex of plainIpCefCommands.values()){
+   excludedLines.add(lineIndex);
+   excludedLinesWithSaves.add(lineIndex);
+  }
+ }
  const uploadCommands=[],commandsWithSaves=[];
  for(const [index,command] of commands.entries()){
   if((excludeNoIpRouting&&noIpRoutingCommands.has(index))||
-     (excludeVirtualSNMPEngineId&&snmpEngineIdCommands.has(index)))continue;
+     (excludeVirtualSNMPEngineId&&snmpEngineIdCommands.has(index))||
+     (skipIpCef&&plainIpCefCommands.has(index)))continue;
   commandsWithSaves.push(command);
   if(!compressionCommands.has(index))uploadCommands.push(command);
  }
@@ -201,7 +221,7 @@ export function prepareRunning(raw,{excludeNoIpRouting=false,excludeVirtualSNMPE
  const configWithSaves=excludedLinesWithSaves.size?lines.filter((_,index)=>!excludedLinesWithSaves.has(index)).join('\n'):raw;
  return {
   hostname,commands:uploadCommands,commandsWithSaves,config,configWithSaves,saveCommands,excludedSaveCommands,
-  excludedStorageSettings:compressionCommands.size,
+  excludedStorageSettings:compressionCommands.size,canSkipIpCef,
   noIpRoutingCount:noIpRoutingCommands.size,snmpEngineIdCount:snmpEngineIdCommands.size,bytes:new TextEncoder().encode(raw).byteLength,
  };
 }

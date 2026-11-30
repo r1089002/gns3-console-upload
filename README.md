@@ -34,6 +34,8 @@ Voor deze vier bronnen zet het profiel de ontbrekende definitie van een gebruikt
 
 Voor **SW-BRU-CORE1** en **SW-BRU-CORE2** vink je het **Rack 4**-profiel aan. Kies bij **Eerste poortcijfer** het cijfer van de fysieke switch. De standaardkeuze is 1. Bij keuze 3 wordt `GigabitEthernet0/0/17` bijvoorbeeld `GigabitEthernet3/0/17`. De bron moet de verwachte Port-channel1-trunk en LACP-leden op 47/48 bevatten. Poorten 25–46 moeten uitstaan in parkeer-VLAN 999. Klik bij de gewone IOS-`#`-prompt op **Upload naar switch**. Vóór `configure terminal` controleert de uploader de verse prompt, de 48 fysieke poortnamen en of IOS de OSPF-uitlezing aanvaardt. Tijdens die controle bladert de uploader vanzelf door uitvoer met `--More--`.
 
+Staat de losse regel `ip cef` in de Rack 4-bron, dan vraagt de uploader met `show ip cef summary` de status op. Zodra IOS bevestigt dat IPv4 CEF al actief is, haalt de uploader die regel uit de verzendlijst. De uploadstatus vermeldt de overgeslagen opdracht.
+
 Bij een geslaagde overdracht of een IOS-weigering blijft de verbinding open voor handmatige controle. Op de losse Cisco-pagina open je voor een nieuwe overdracht opnieuw **Upload config** vanuit GNS3. **Verbreken** sluit de verbinding. **Upload stoppen**, een I/O-time-out of verlies van de poort sluit de verbinding en bewaakt de vrijgave.
 
 **Opslagopdrachten uit de config filteren** staat standaard aangevinkt. Uitvinken neemt `write memory` en `copy running-config startup-config` mee als deze in de opgehaalde bron staan. De uploader voert ze na `end` uit, zodat de fysieke switch de configuratie ook voor een herstart bewaart. Andere opslagvarianten blijven gefilterd.
