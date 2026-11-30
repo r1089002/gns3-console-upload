@@ -5,7 +5,7 @@ import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage} from '.
 import {isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261128-audit-1';
 import {prepareC8200L} from './ios-c8200l.mjs?v=20261126-2';
 import {isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261129-core-port-1';
-import {attachRackPanel} from './rack-panel.mjs?v=20261128-1';
+import {attachRackPanel} from './rack-panel.mjs?v=20261130-core-upload-1';
 import {celebrateUpload} from './upload-confetti.mjs?v=20261128-1';
 import {showCacheVerification} from './cache-verification.mjs?v=20261128-audit-1';
 import {maskedSNMPPreview} from './upload-private-snmp.mjs?v=20261130-snmp-1';
@@ -77,7 +77,8 @@ function updateSend(){
  const privReady=validSNMPCredential(snmpPriv.value);
  const snmpReady=snmpDescription&&authReady&&privReady;
  const promptReady=rackPromptReady();
- $('send').disabled=isRack4Source()||!SERIAL_WRITES_ENABLED||!serialAvailable()||!source||!uploadPlan||busy||cleanupPending||
+ $('send').disabled=!SERIAL_WRITES_ENABLED||!serialAvailable()||!source||!uploadPlan||busy||cleanupPending||
+  (isRack4Source()&&uploadPlan.rack4Member===undefined)||
   writingManually||helpLinePending||consoleState!=='open'||!transcript.ready||enteringPassword||
   !promptReady||(snmpFilter.checked&&!snmpReady);
  saveFilter.disabled=busy||cleanupPending;
@@ -125,7 +126,7 @@ function renderConsole() {
  const prompt = enteringPassword ? 'Password:' : transcript.prompt;
  $('console-form').hidden = !showInput;
  $('console-prompt').hidden = !prompt;
- $('console-prompt').textContent = prompt || 'â€”';
+ $('console-prompt').textContent = prompt || '—';
  consoleInput.placeholder = enteringPassword ? 'Wachtwoord' : 'Commando of reactie';
  consoleInput.disabled = !manual || transcript.more || helpLinePending;
  $('console-enter').disabled = consoleInput.disabled;
@@ -145,8 +146,9 @@ function selectedUpload(){
  const excludeNoIpRouting=Boolean(routingFilter.checked&&source.noIpRoutingCount);
  const excludeVirtualSNMPEngineId=Boolean(snmpFilter.checked&&snmpDescription?.excludesEngineId);
  if(rack4Filter.checked){
-  const rack4=prepareRack4Core(source.rawConfig,source.name,Number(rack4Member.value||NaN));
-  return prepareRunning(rack4.config,{excludeVirtualSNMPEngineId,excludeVersionHeader:true});
+  const member=Number(rack4Member.value||NaN);
+  const rack4=prepareRack4Core(source.rawConfig,source.name,member);
+  return {...prepareRunning(rack4.config,{excludeVirtualSNMPEngineId,excludeVersionHeader:true}),rack4Member:member};
  }
  if(c8200lFilter.checked){
   const router=prepareC8200L(source.rawConfig);
@@ -228,10 +230,10 @@ function renderUploadConfig(){
   return;
  }
  if(rack4){
-  rack4Note.textContent='Vink Rack 4 aan om het eerste poortcijfer voor de voorvertoning te kiezen.';
+  rack4Note.textContent='Vink Rack 4 aan om het eerste cijfer van de fysieke poortnamen te kiezen.';
  }
  const routerNote=$('c8200l-note');
- routerNote.textContent='Het Rack 4-profiel vertaalt Gi0/0 t/m Gi0/3 naar Gi0/0/0 t/m Gi0/0/3. Het toestelmodel en de IOS XE-versie worden vÃ³Ã³r de upload gecontroleerd.';
+ routerNote.textContent='Het Rack 4-profiel vertaalt Gi0/0 t/m Gi0/3 naar Gi0/0/0 t/m Gi0/0/3. Het toestelmodel en de IOS XE-versie worden vóór de upload gecontroleerd.';
  try {
   uploadPlan=selectedUpload();
  } catch(error) {
@@ -241,7 +243,7 @@ function renderUploadConfig(){
   $('config').textContent='';
   $('config-details').open=false;
   $('detail').textContent=rack4Filter.checked?'Geen voorvertoning voor Rack 4.':'Geen verzendlijst voor dit routerprofiel.';
-  $('upload-note').textContent='Kies een bruikbare config voor dit profiel.';
+  $('upload-note').textContent=rack4?'Deze core-config is niet bruikbaar voor het Rack 4-profiel.':'Kies een bruikbare config voor dit profiel.';
   updateSend();
   return;
  }
@@ -262,11 +264,13 @@ function renderUploadConfig(){
   ? ` ${changes.vlanDeclarations} ontbrekende VLAN-definities aangevuld. IOS kan die meteen bewaren in vlan.dat.` : '';
  $('catalyst2960-note').textContent=changes
   ? `${Object.values(changes).reduce((sum,value)=>sum+value,0)} aanpassingen.${vlanNote} Bekijk hieronder de verzendlijst. SSH-algoritmes en het eigen certificaat volgen de mogelijkheden van de fysieke switch.`
-  : 'Zet dit aan voor de fysieke WS-C2960-24TT-L of WS-C2960-24TC-L met IOS 15.0(2)SE. Het model wordt vÃ³Ã³r de upload gecontroleerd.';
+  : 'Zet dit aan voor de fysieke WS-C2960-24TT-L of WS-C2960-24TC-L met IOS 15.0(2)SE. Het model wordt vóór de upload gecontroleerd.';
  const total=commands.length+included+1+(snmpFilter.checked?snmpDescription.operationCount:0);
  $('config').textContent=config;
- $('detail').textContent=`${new TextEncoder().encode(config).byteLength.toLocaleString('nl-BE')} bytes Â· ${total} consoleopdrachten Â· hostname ${source.hostname}`;
- if(!$('upload-progress').value)$('upload-note').textContent=`0 van ${total} consoleopdrachten, inclusief configure terminal.`;
+ $('detail').textContent=`${new TextEncoder().encode(config).byteLength.toLocaleString('nl-BE')} bytes · ${total} consoleopdrachten · hostname ${source.hostname}`;
+ if(!$('upload-progress').value)$('upload-note').textContent=rack4&&!rack4Filter.checked
+  ?'Vink Rack 4 aan om de config naar de fysieke core te kunnen sturen.'
+  :`0 van ${total} consoleopdrachten, inclusief configure terminal.`;
  const saveNote=included
   ?`${included} ${included===1?'opslagopdracht wordt':'opslagopdrachten worden'} na de running-config uitgevoerd.`
   :filtered
@@ -274,8 +278,8 @@ function renderUploadConfig(){
    :'Geen opslagopdrachten gevonden in deze running-config.';
  $('save-upload-note').textContent=saveFilter.checked&&plan.excludedStorageSettings
   ?`${saveNote} service compress-config wordt overgeslagen.` :saveNote;
- $('destination-save-title').textContent=isRack4Source()?'Alleen voorvertoning':included?'Ook opslaan voor herstart':'Alleen de running-config';
- $('destination-save-note').textContent=isRack4Source()?'Kies Rack 4 om de poortnummering voor de 48-poorts L3-core te bekijken.':included
+ $('destination-save-title').textContent=included?'Ook opslaan voor herstart':'Alleen de running-config';
+ $('destination-save-note').textContent=included
   ?'De opslagopdrachten schrijven de actieve configuratie naar de startup-config van het fysieke toestel.'
   :'De upload past de regels toe in het werkgeheugen van het toestel.';
  const routingCount=source.noIpRoutingCount;
@@ -294,7 +298,7 @@ window.addEventListener('message',e=>{
  if(d.type==='offer'&&!job&&/^[a-f0-9]{32}$/.test(d.job)){job=d.job;origin=e.origin;accept=receiver(origin,opener,job);setSourceName(typeof d.name === 'string' && d.name ? d.name : 'Virtueel toestel');opener.postMessage({type:'accept',version:1,job},origin);return;}
  if(e.origin!==origin||d.job!==job)return;
  if(d.type==='error'){failed(d.code==='node_not_running'?'Het virtuele toestel staat uit. Start hem eerst; er is geen oude config gebruikt.':'Ophalen mislukt ('+String(d.code).replace(/[^a-z_]/g,'').slice(0,50)+'). Open de knop opnieuw.');return;}
- if(d.type==='status'){phase('fetching','Running-config ophalen');$('fetch-progress').removeAttribute('value');$('fetch-value').textContent='Bezig';$('fetch-note').textContent='Het toestel wordt uitgelezen. Een percentage is pas bekend als de volledige config ontvangen is.';status(d.state==='credentials'?'Vul de tijdelijke exportgegevens in het GNS3-venster in.':'Actuele running-config wordt opgehaaldâ€¦');return;}
+ if(d.type==='status'){phase('fetching','Running-config ophalen');$('fetch-progress').removeAttribute('value');$('fetch-value').textContent='Bezig';$('fetch-note').textContent='Het toestel wordt uitgelezen. Een percentage is pas bekend als de volledige config ontvangen is.';status(d.state==='credentials'?'Vul de tijdelijke exportgegevens in het GNS3-venster in.':'Actuele running-config wordt opgehaald…');return;}
  try {
   const data = accept?.(e);
   if (!data) return;
@@ -310,9 +314,7 @@ function applySource(data, {source:sourceType, capturedAt, verification}) {
   const saved = sourceType === 'saved-cache';
   if (saved) {
    $('fetch-label').textContent = 'Opgeslagen config ophalen';
-   $('source-intro').textContent = isRack4Source()
-    ? 'Bekijk de opgeslagen startup-config uit Configcache met de Rack 4-poortnummering.'
-    : 'Upload de opgeslagen startup-config uit Configcache naar je fysieke toestel via USB-console.';
+   $('source-intro').textContent = 'Upload de opgeslagen startup-config uit Configcache naar je fysieke toestel via USB-console.';
   }
   c8200lFilter.checked = isRouterSource();
   const accessSwitch = !isRack4Source() && !c8200lFilter.checked && isCatalyst2960AccessSwitch(data.name);
@@ -342,13 +344,14 @@ function applySource(data, {source:sourceType, capturedAt, verification}) {
   $('fetch-value').textContent = '100%';
   $('fetch-note').textContent = data.prepared
    ? 'Uploadconfig gecontroleerd. Bekende labwachtwoorden staan in klare tekst.' : 'Volledige running-config ontvangen en gecontroleerd.';
-  phase('ready',isRack4Source()?'Gereed voor voorvertoning':'Gereed voor upload');
-  status(isRack4Source() ? 'Bron ontvangen. Kies Rack 4 om de fysieke poortnamen te bekijken.' : data.prepared ? 'Uploadconfig staat klaar. Bekende labwachtwoorden gaan in klare tekst mee.'
+  phase('ready','Gereed voor upload');
+  status(isRack4Source() ? 'Bron ontvangen. Kies het Rack 4-profiel en het eerste poortcijfer van de fysieke core.' : data.prepared ? 'Uploadconfig staat klaar. Bekende labwachtwoorden gaan in klare tekst mee.'
    : 'Running-config staat klaar. Verbinden en klaarzetten doe je in de fysieke console.');
   if (data.prepared) $('config-details').querySelector('summary').firstChild.textContent = 'Uploadconfig bekijken ';
-  $('browser-note').textContent = isRack4Source() ? 'Voor deze core is alleen voorvertoning beschikbaar.'
-   : !serialAvailable() ? 'Gebruik Chrome of Edge op je laptop om via USB-console te uploaden.'
-   : !SERIAL_WRITES_ENABLED ? 'Verzenden is uitgeschakeld.' : 'De configuratie wordt pas verstuurd nadat jij de upload start.';
+  $('browser-note').textContent = !serialAvailable() ? 'Gebruik Chrome of Edge op je laptop om via USB-console te uploaden.'
+   : !SERIAL_WRITES_ENABLED ? 'Verzenden is uitgeschakeld.'
+   : isRack4Source() ? 'De uploader controleert de 48 fysieke poorten vóór de eerste configuratieopdracht.'
+   : 'De configuratie wordt pas verstuurd nadat jij de upload start.';
   updateSend();
 }
 
@@ -365,7 +368,7 @@ function receiveRackSource({snapshot, error}) {
 }
 
 function rackPromptReady() {
- return !rackPanel || rackPanel.showHostname(consoleState === 'open' && rackPromptRequested ? iosHostname(transcript.prompt) : undefined);
+ return !rackPanel || (consoleState === 'open' && rackPromptRequested && rackPanel.allowsHostname(iosHostname(transcript.prompt)));
 }
 
 const iosHostname = (prompt = '') => prompt.match(/^[\w.-]+/)?.[0];
@@ -395,19 +398,17 @@ async function closeConsole(owned, message) {
 }
 
 function showPromptHint() {
- const shortcuts = 'â†‘/â†“ Geschiedenis Â· Tab Aanvullen Â· ? IOS-help';
+ const shortcuts = '↑/↓ Geschiedenis · Tab Aanvullen · ? IOS-help';
  if (helpLinePending) showConsoleMessage('Druk op de knop Ctrl+C om de onafgewerkte IOS-invoer te wissen.');
  else if (transcript.password || enteringPassword) showConsoleMessage('Voer het wachtwoord voor de fysieke console in.');
  else if (transcript.more) showConsoleMessage('Klik op Volgende pagina of onderbreek de uitvoer.');
  else if (transcript.question) showConsoleMessage('Lees eerst de IOS-vraag in de console en geef bewust antwoord.');
  else if (rackPanel && !rackPromptRequested) showConsoleMessage('Controleer de consolekabel en druk op Enter voor de toestelprompt.');
- else if (rackPanel && transcript.prompt && !rackPanel.matchesHostname(iosHostname(transcript.prompt))) {
-  showConsoleMessage(rackPanel.hostnameState(iosHostname(transcript.prompt)) === 'other'
-   ? 'De console toont een ander racktoestel. Controleer de kabel en druk opnieuw op Enter.'
-   : 'Controleer of de weergegeven console bij het gekozen toestel hoort en bevestig de koppeling.');
+ else if (rackPanel?.hostnameState(iosHostname(transcript.prompt)) === 'other') {
+  showConsoleMessage('De console toont een ander racktoestel. Controleer de kabel en druk opnieuw op Enter.');
  }
- else if (transcript.prompt.endsWith('>')) showConsoleMessage('Typ enable voor de gewone #â€‘prompt. ' + shortcuts);
- else if (transcript.prompt && !transcript.ready) showConsoleMessage('Typ end voor de gewone #â€‘prompt. ' + shortcuts);
+ else if (transcript.prompt.endsWith('>')) showConsoleMessage('Typ enable voor de gewone #‑prompt. ' + shortcuts);
+ else if (transcript.prompt && !transcript.ready) showConsoleMessage('Typ end voor de gewone #‑prompt. ' + shortcuts);
  else if (transcript.ready) showConsoleMessage(shortcuts);
  else showConsoleMessage('Druk op Enter om de prompt op te vragen.');
 }
@@ -452,13 +453,12 @@ $('console-connect').onclick = async event => {
   if (leaving) return;
   transcript = new ConsoleTranscript({showSensitive:true});
   rackPromptRequested = false;
-  rackPanel?.resetPrompt();
   consoleInput.value = '';
   const callbacks = consoleEvents(() => owned);
   owned = rackPanel ? rackPanel.createSession(port, baudRate, callbacks) : new SerialSession(port, callbacks);
   session = owned;
   consoleState = 'opening';
-  showConsoleMessage('USB-console openenâ€¦');
+  showConsoleMessage('USB-console openen…');
   renderConsole();
   await owned.open({baudRate, dataBits:8, stopBits:1, parity:'none', flowControl:'none'});
   if (session !== owned || consoleState !== 'opening' || leaving) return;
@@ -553,7 +553,7 @@ function showContextHelp(prefix) {
   const getPage = async keys => parse(await owned.exchangeInput(keys,
    reply => parse(reply) !== null, {timeoutMs:Math.max(1, deadline - performance.now())}));
   helpLinePending = true;
-  showConsoleMessage('IOS-help ophalenâ€¦');
+  showConsoleMessage('IOS-help ophalen…');
   let page = await getPage(request);
   output.push(page.output);
   while (page.more) {
@@ -626,7 +626,7 @@ if (personalShortcutForm && personalShortcut) {
   if (!event.isTrusted || leaving) return;
   const value = personalShortcutField.value;
   if (controlCharacters.test(value)) {
-   personalShortcutStatus.textContent = 'Gebruik Ã©Ã©n tekstregel zonder besturingstekens.';
+   personalShortcutStatus.textContent = 'Gebruik één tekstregel zonder besturingstekens.';
    return;
   }
   try {
@@ -711,9 +711,31 @@ async function verifyC8200L(exchange) {
  }
 }
 
+async function verifyRack4Core(exchange, member) {
+ const prefix=`Gi${member}/0/`;
+ const rows=new RegExp(`^[ \\t]*(?:Gi|GigabitEthernet)${member}/0/(\\d+)[ \\t]+`,'gim');
+ const ports=new Set();
+ // Each group fits the normal IOS terminal page without changing console settings.
+ for(const range of ['[1-9]|1[0-6]','1[7-9]|2[0-9]|3[0-2]','3[3-9]|4[0-8]']){
+  const reply=await exchange(`show interfaces status | include ^(Gi|GigabitEthernet)${member}/0/(${range})[ ]`);
+  for(const [,port] of reply.matchAll(rows)){
+   if(Number(port)>=1&&Number(port)<=48)ports.add(Number(port));
+  }
+ }
+ if(ports.size!==48){
+  throw Error(`De console toont niet alle poorten van ${prefix}1 t/m ${prefix}48. Controleer Eerste poortcijfer en de consolekabel.`);
+ }
+ const routing=await exchange('show ip ospf | include Routing Process');
+ if(/(?:^|[\r\n])\s*%\s*(?:Invalid|Incomplete|Ambiguous|Authorization|Unrecognized|Error)/i.test(routing)){
+  throw Error('Dit Rack 4-profiel vereist IOS met OSPF. Het toestel accepteert de OSPF-uitlezing niet.');
+ }
+}
+
 $('send').onclick = async event => {
- if (!event.isTrusted || isRack4Source() || $('send').disabled || !session || !source || leaving) return;
- const boundHostname = rackPanel ? iosHostname(transcript.prompt)?.toUpperCase() : undefined;
+ if (!event.isTrusted || $('send').disabled || !session || !source || leaving) return;
+ const plan = uploadPlan;
+ const verifyPrompt = Boolean(rackPanel) || plan.rack4Member !== undefined;
+ const boundPrompt = transcript.prompt;
  const owned = session;
  const signal = (operation = new AbortController()).signal;
  const includeSaveCommands = !saveFilter.checked;
@@ -731,26 +753,29 @@ $('send').onclick = async event => {
  $('upload-value').textContent = '0%';
  $('stop').hidden = false;
  phase('uploading', 'Upload actief');
- status('Console controleren en configuratie overdragenâ€¦');
+ status('Console controleren en configuratie overdragen…');
  showConsoleMessage('Je kunt de antwoorden volgen. Handmatige invoer komt na de upload terug.');
  renderConsole();
 
  try {
   const exchange = async (command, options) => {
+   if(signal.aborted) throw Error('Upload gestopt.');
    if (command === 'configure terminal') configurationStarted = true;
    if (options?.sensitive) transcript.protectSNMPUpload();
    const reply = await owned.exchange(command, {
     acceptAdditionalPrompt: reply => Boolean(iosReplyPrompt(reply)) || options?.acceptAdditionalPrompt?.(reply)
    });
-   if (rackPanel && command === '\r' && !configurationStarted) {
-    const currentHostname = iosHostname(iosReplyPrompt(reply));
-    if (currentHostname?.toUpperCase() !== boundHostname || !rackPanel.matchesHostname(currentHostname)) {
-     throw Error('De nieuwe fysieke prompt hoort niet bij het bevestigde toestel.');
+   if (verifyPrompt && !configurationStarted) {
+    const currentPrompt = iosReplyPrompt(reply);
+    if (currentPrompt !== boundPrompt || (rackPanel && !rackPanel.allowsHostname(iosHostname(currentPrompt)))) {
+     throw Error('De fysieke console is intussen gewijzigd. Controleer de kabel en vraag opnieuw de toestelprompt op.');
     }
    }
    return reply;
   };
-  const plan = uploadPlan;
+  if(plan.rack4Member!==undefined){
+   await verifyRack4Core(exchange,plan.rack4Member);
+  }
   if(plan.c8200lChanges){
    await verifyC8200L(exchange);
   }
@@ -802,7 +827,7 @@ $('stop').onclick = event => {
  if (!event.isTrusted || !busy || !session) return;
  operation?.abort();
  session.stop();
- status('Stoppenâ€¦ de actieve consolebewerking wordt afgebroken.');
+ status('Stoppen… de actieve consolebewerking wordt afgebroken.');
  void closeConsole(session, 'Upload gestopt. De consoleverbinding is verbroken.');
 };
 
@@ -855,7 +880,6 @@ rackPanel = attachRackPanel({
  receive:receiveRackSource,
  isBusy:() => busy || writingManually || (consoleState === 'open' && helpLinePending) ||
   ['choosing', 'opening', 'closing', 'blocked'].includes(consoleState),
- refresh() { showPromptHint(); renderConsole(); },
 });
 if (rackPanel) {
  clearTimeout(timeout);

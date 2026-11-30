@@ -170,7 +170,7 @@ function select(entry, allowPrevious = false) {
 
   const url = new URL(entry.kind === 'panos' ? './palo-upload.html' : './upload.html', location.href);
   url.searchParams.set('rack', '1');
-  if (entry.kind === 'cisco' && privateSNMP) url.searchParams.set('v', '20261130-snmp-1');
+  url.searchParams.set('v', '20261130-core-upload-1');
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');
   frame.title = `Upload config voor ${entry.name}`;

@@ -3,7 +3,7 @@ import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=2026112
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261122-1';
 import { PAN_INPUT_MAX_BYTES, PAN_PAGER_PROMPT, identifyPAN, panPrompt, panosTrain, preparePAN, preparePANConsole, stagePAN } from './pan-upload-core.mjs?v=20261126-4';
 import { PA440_101_TRAIN, preparePa440101 } from './pan-pa440-101.mjs?v=20261128-1';
-import { attachRackPanel } from './rack-panel.mjs?v=20261128-1';
+import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
 import { showCacheVerification } from './cache-verification.mjs?v=20261128-audit-1';
 
@@ -141,7 +141,7 @@ function render() {
   const open = consoleState === 'open';
   const manual = open && !operation && !writingManually && !leaving;
   const prompt = panPrompt(transcript.prompt);
-  const promptReady = !rackPanel || rackPanel.showHostname(open && rackPromptRequested ? prompt?.hostname : undefined);
+  const promptReady = !rackPanel || (open && rackPromptRequested && rackPanel.allowsHostname(prompt?.hostname));
   const canCheck = manual && prompt?.mode === 'operational' && !transcript.more && !transcript.password && promptReady;
   const matchingPrompt = checkedDevice?.hostname.toLowerCase() === prompt?.hostname.toLowerCase();
   const maskInput = transcript.password || (consoleInput.type === 'password' && consoleInput.value !== '');
@@ -205,10 +205,8 @@ function showPromptHint() {
     : 'Klik op Volgende pagina of onderbreek de uitvoer.');
   else if (rackPanel && !rackPromptRequested) {
     consoleMessage('Controleer de consolekabel en druk op Enter voor de toestelprompt.');
-  } else if (rackPanel && transcript.prompt && !rackPanel.matchesHostname(panPrompt(transcript.prompt)?.hostname)) {
-    consoleMessage(rackPanel.hostnameState(panPrompt(transcript.prompt)?.hostname) === 'other'
-      ? 'De console toont een ander racktoestel. Controleer de kabel en druk opnieuw op Enter.'
-      : 'Controleer of de weergegeven console bij de gekozen firewall hoort en bevestig de koppeling.');
+  } else if (rackPanel?.hostnameState(panPrompt(transcript.prompt)?.hostname) === 'other') {
+    consoleMessage('De console toont een ander racktoestel. Controleer de kabel en druk opnieuw op Enter.');
   } else if (panPrompt(transcript.prompt)?.mode === 'configuration') {
     consoleMessage('Je staat in de configuratiemodus. Beoordeel de candidate vóór je zelf commit. Gebruik exit om terug te keren voor een nieuwe toestelcontrole.');
   } else if (transcript.prompt && cachedSource && prepared) {
@@ -276,7 +274,6 @@ $('console-connect').onclick = async event => {
     if (leaving) return;
     transcript = new PANTranscript();
     rackPromptRequested = false;
-    rackPanel?.resetPrompt();
     const callbacks = consoleEvents(() => owned);
     owned = rackPanel ? rackPanel.createSession(port, baudRate, callbacks) : new SerialSession(port, callbacks);
     session = owned;
@@ -480,8 +477,9 @@ $('upload').onclick = event => {
       await preparePANConsole(exchange, prompt, {signal});
       const expectedDevice = checkedBeforeUpload ?? await identifyPAN(exchange, {signal});
       if (leaving || signal.aborted || consoleState !== 'open') return;
-      if (rackPanel && !rackPanel.matchesHostname(expectedDevice.hostname)) {
-        throw Error('De fysieke firewall hoort niet bij het bevestigde toestel.');
+      if (rackPanel && (!rackPanel.allowsHostname(expectedDevice.hostname) ||
+        expectedDevice.hostname.toLowerCase() !== panPrompt(prompt)?.hostname.toLowerCase())) {
+        throw Object.assign(Error('De fysieke firewall is intussen gewijzigd. Controleer de kabel en vraag opnieuw de toestelprompt op.'), {code:'PAN_IDENTITY'});
       }
       checkedDevice = expectedDevice;
       const result = await stagePAN(commands, exchange, {
@@ -616,7 +614,6 @@ if (targetKnown) {
   $('targetDevice').textContent = target;
   rackPanel = attachRackPanel({
     isBusy:() => operation !== null || writingManually || ['choosing', 'opening', 'closing', 'blocked'].includes(consoleState),
-    refresh() { showPromptHint(); render(); },
     receive({snapshot, error}) {
       if (error) status(error, 'error', 'Bron ontbreekt');
       else void applyCacheSource(snapshot);
