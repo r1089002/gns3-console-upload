@@ -145,6 +145,13 @@ export class ConsoleTranscript {
     this.protectUploadOutput = true;
   }
 
+  recordSNMPVerification({username, created}) {
+    this.finishLine();
+    this.rememberLine(created
+      ? `[SNMPv3] snmp-server user ${username} uitgevoerd en bevestigd. Sleutels afgeschermd.`
+      : `[SNMPv3] Bestaande gebruiker ${username} door IOS bevestigd.`);
+  }
+
   feed(value) {
     for (const character of value) {
       if (character === '\r' || character === '\n') {
@@ -193,14 +200,16 @@ export class ConsoleTranscript {
     return line;
   }
 
+  rememberLine(line) {
+    if (!line) return;
+    this.history.push(line);
+    if (this.history.length > (this.showSensitive ? 2000 : 100)) this.history.shift();
+  }
+
   finishLine() {
     const line = this.currentLine();
     this.observe(line);
-    const shown = this.visibleLine(line);
-    if (shown) {
-      this.history.push(shown);
-      if (this.history.length > (this.showSensitive ? 2000 : 100)) this.history.shift();
-    }
+    this.rememberLine(this.visibleLine(line));
     if (this.mode === 'secret' && this.prompt === line && line) {
       this.mode = 'manual';
       this.sensitiveInput = '';

@@ -1,4 +1,6 @@
-const FAST_ETHERNET = /^interface[ \t]+(?:FastEthernet|Fa)0\/(?:[1-9]|1\d|2[0-4])[ \t]*$/i;
+import {compactParkingRanges} from './ios-parking-ranges.mjs?v=20261130-1';
+
+const FAST_ETHERNET = /^interface[ \t]+(?:FastEthernet|Fa)0\/([1-9]|1\d|2[0-4])[ \t]*$/i;
 const BANNER = /^banner[ \t]+\S+[ \t]+(\^[A-Za-z@\[\\\]^_?]|.)(.*)$/i;
 const PREAMBLE = /^(?:\s*!.*|\s*(?:Building configuration\.\.\.|Current configuration\s*:\s*\d+ bytes|show running-config)\s*)$/;
 const SELF_SIGNED_PKI = /^crypto[ \t]+pki[ \t]+(trustpoint|certificate[ \t]+chain)[ \t]+(TP-self-signed-\d+)[ \t]*$/i;
@@ -132,7 +134,32 @@ function missingLabVlans(stanzas) {
   return LAB_VLANS.filter(vlan => referenced.has(vlan) && !declared.has(vlan));
 }
 
-export function prepareCatalyst2960(rawConfig) {
+function compactAccessParking(config, changes, hostname) {
+  const original = {config, changes, parkingRanges: []};
+  if (!isCatalyst2960AccessSwitch(hostname)) return original;
+
+  const stanzas = splitStanzas(config);
+  const ports = new Map();
+  let index = 0;
+  for (const stanza of stanzas) {
+    const header = stanza[0].line;
+    if (/^(?:interface range|(?:no|default) interface)\b/.test(normalized(header))) return original;
+    const match = FAST_ETHERNET.exec(header);
+    if (match) {
+      const port = Number(match[1]);
+      if (ports.has(port)) return original;
+      ports.set(port, {port, index});
+    }
+    index += stanza.length;
+  }
+
+  const lines = stanzas.flatMap(stanza => stanza.map(({line}) => line));
+  const parkingRanges = compactParkingRanges(lines, ports.values(), 'FastEthernet0/');
+  const newline = stanzas[0][0].newline || '\n';
+  return parkingRanges.length ? {config:lines.join(newline), changes, parkingRanges} : original;
+}
+
+export function prepareCatalyst2960(rawConfig, {compactRanges = false} = {}) {
   const changes = {
     version: 0, ipv4Cef: 0, ipv6Cef: 0, forwardProtocolNd: 0,
     sshCipherPolicies: 0, auxiliaryLines: 0, selfSignedPki: 0, emptyControlPlane: 0,
@@ -186,5 +213,8 @@ export function prepareCatalyst2960(rawConfig) {
       for (const child of stanza) output.push(child.line, child.newline);
     }
   }
-  return { config: output.join(''), changes };
+  const config = output.join('');
+  if (!compactRanges) return {config, changes};
+  const hostnames = stanzas.flatMap(([head]) => /^hostname (\S+)$/.exec(normalized(head.line))?.[1] ?? []);
+  return compactAccessParking(config, changes, hostnames.length === 1 ? hostnames[0] : null);
 }

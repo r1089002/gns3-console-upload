@@ -225,7 +225,7 @@ export function prepareRunning(raw,{excludeNoIpRouting=false,excludeVirtualSNMPE
   noIpRoutingCount:noIpRoutingCommands.size,snmpEngineIdCount:snmpEngineIdCommands.size,bytes:new TextEncoder().encode(raw).byteLength,
  };
 }
-export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,snmpProfile,onProgress=()=>{}}={}){
+export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,snmpProfile,onProgress=()=>{},onSNMPVerified}={}){
  const configCommands=includeSaveCommands===true?(plan?.commandsWithSaves??plan?.commands):plan?.commands;
  const commands=Array.isArray(configCommands)?configCommands.filter(line=>!snmpProfile||!SNMP_ENGINE.test(line)):[];
  if(!commands.every(validUploadCommand)||!endsInConfigEnd(commands))throw Error('De upload bevat een geblokkeerde of onvolledige opdracht.');
@@ -295,6 +295,7 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
   check();
   if(await readSNMPUser(exchange,tail)!=='matching')throw Error('De SNMP-gebruikersregel werd achteraf niet bevestigd. Controleer de fysieke console.');
   check();
+  onSNMPVerified?.({username:SNMP_USER,created:addUser});
  }
  for(const command of saveCommands){
   check();

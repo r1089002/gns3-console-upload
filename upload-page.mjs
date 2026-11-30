@@ -1,10 +1,10 @@
 import {SERIAL_WRITES_ENABLED,SOURCE_ORIGINS} from './upload-settings.mjs?v=20261028-3';
-import {describeSNMP,iosIPv4CefRunning,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261130-core-ranges-1';
+import {describeSNMP,iosIPv4CefRunning,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261130-snmp-log-1';
 import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261126-1';
-import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage,iosOutputPage} from './upload-terminal.mjs?v=20261130-ios-pagination-1';
-import {isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261128-audit-1';
+import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage,iosOutputPage} from './upload-terminal.mjs?v=20261130-snmp-log-1';
+import {isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261130-access-ranges-1';
 import {prepareC8200L} from './ios-c8200l.mjs?v=20261126-2';
-import {isCatalyst3750X48P,isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261130-core-ranges-1';
+import {isCatalyst3750X48P,isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261130-access-ranges-1';
 import {attachRackPanel} from './rack-panel.mjs?v=20261130-core-upload-1';
 import {celebrateUpload} from './upload-confetti.mjs?v=20261128-1';
 import {showCacheVerification} from './cache-verification.mjs?v=20261128-audit-1';
@@ -160,8 +160,8 @@ function selectedUpload({excludeIpCef=false,catalyst3750X48P=false}={}){
   };
  }
  if(catalystFilter.checked){
-  const catalyst=prepareCatalyst2960(source.rawConfig);
-  return {...prepareRunning(catalyst.config,{excludeNoIpRouting,excludeVirtualSNMPEngineId}),catalystChanges:catalyst.changes};
+  const {config,changes,parkingRanges}=prepareCatalyst2960(source.rawConfig,{compactRanges:true});
+  return {...prepareRunning(config,{excludeNoIpRouting,excludeVirtualSNMPEngineId}),catalystChanges:changes,parkingRanges};
  }
  return excludeNoIpRouting||excludeVirtualSNMPEngineId
   ?prepareRunning(source.rawConfig,{excludeNoIpRouting,excludeVirtualSNMPEngineId}) :source;
@@ -279,8 +279,10 @@ function renderUploadConfig(options){
  const changes=plan.catalystChanges;
  const vlanNote=changes?.vlanDeclarations
   ? ` ${changes.vlanDeclarations} ontbrekende VLAN-definities aangevuld. IOS kan die meteen bewaren in vlan.dat.` : '';
+ const rangeNote=changes&&plan.parkingRanges.length
+  ? ` ${plan.parkingRanges.reduce((sum,range)=>sum+range.commandsSaved,0)} consoleopdrachten minder door interface range.` : '';
  $('catalyst2960-note').textContent=changes
-  ? `${Object.values(changes).reduce((sum,value)=>sum+value,0)} aanpassingen.${vlanNote} Bekijk hieronder de verzendlijst. SSH-algoritmes en het eigen certificaat volgen de mogelijkheden van de fysieke switch.`
+  ? `${Object.values(changes).reduce((sum,value)=>sum+value,0)} aanpassingen.${vlanNote}${rangeNote} Bekijk hieronder de verzendlijst. SSH-algoritmes en het eigen certificaat volgen de mogelijkheden van de fysieke switch.`
   : 'Zet dit aan voor de fysieke WS-C2960-24TT-L of WS-C2960-24TC-L met IOS 15.0(2)SE. Het model wordt vóór de upload gecontroleerd.';
  const total=commands.length+included+1+(snmpFilter.checked?snmpDescription.operationCount:0);
  $('config').textContent=config;
@@ -844,6 +846,10 @@ $('send').onclick = async event => {
   }
   const result = await sendIOS(plan, exchange, {
    signal, includeSaveCommands, snmpProfile,
+   onSNMPVerified(entry) {
+    transcript.recordSNMPVerification(entry);
+    renderConsole();
+   },
    onProgress(n, total) {
     confirmed = n;
     const percent = Math.floor(n / total * 100);
