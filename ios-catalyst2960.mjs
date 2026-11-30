@@ -9,6 +9,9 @@ const ACCESS_SWITCHES = new Set(['S-CHI', 'S-NY', 'SW-BRU-ACC1', 'SW-BRU-ACC2'])
 const LAB_VLANS = [10, 20, 100, 200, 999, 1000];
 const VLAN_DEFINITION = /^(?:no )?vlan (\d+(?:[-,]\d+)*)$/;
 const PORT_VLAN = /^switchport (?:(?:access|voice|trunk native) vlan|trunk allowed vlan) (\d+(?:[-,]\d+)*)$/;
+const NAMED_NTP_ACL = /^ntp\s+access-group\s+(peer|query-only|serve(?:-only)?)\s+([a-z][\w-]*)\s*$/i;
+const STANDARD_ACL = /^ip\s+access-list\s+standard\s+(\S+)\s*$/i;
+const ACL_REFERENCE = /\b(?:access-(?:class|group|list)|match ip address|distribute-list|snmp-server group)\b/i;
 const GLOBAL_OMISSIONS = new Map([
   ['no ip cef', 'ipv4Cef'],
   ['no ipv6 cef', 'ipv6Cef'],
@@ -20,6 +23,21 @@ const normalized = line => line.trim().replace(/[ \t]+/g, ' ').toLowerCase();
 
 export function isCatalyst2960AccessSwitch(name) {
   return typeof name === 'string' && ACCESS_SWITCHES.has(name.trim().toUpperCase());
+}
+
+export function identifyCatalyst2960(reply) {
+  const output = reply.replace(/\r\n?/g, '\n');
+  const models = [...output.matchAll(/^[ \t]*Model number[ \t]*:[ \t]*(\S+)[ \t]*$/gmi)];
+  const versions = [...output.matchAll(/^Cisco IOS Software[^\n]*?\bVersion[ \t]+(12\.2\(55\)SE\d*|15\.0\(2\)SE\d*)(?=[ \t,]|$)/gmi)];
+  if (models.length !== 1 || !/^WS-C2960-24(?:TT|TC)-L$/i.test(models[0][1]) || versions.length !== 1) return null;
+  const version = versions[0][1].toUpperCase();
+  const legacy = version.startsWith('12.2');
+  if (legacy && !/\(C2960-LANBASEK9-M\)/i.test(versions[0][0])) return null;
+  return {version, legacy};
+}
+
+export function hasNamedNtpAcl(commands) {
+  return commands.some(command => NAMED_NTP_ACL.test(command));
 }
 
 function splitStanzas(rawConfig) {
@@ -134,6 +152,74 @@ function missingLabVlans(stanzas) {
   return LAB_VLANS.filter(vlan => referenced.has(vlan) && !declared.has(vlan));
 }
 
+const aclRule = line => normalized(line)
+  .replace(/^\d+ /, '')
+  .replace(/^(permit|deny) host /, '$1 ')
+  .replace(/ \(\d+ match(?:es)?\)$/, '');
+
+function referencedNumbers(lines) {
+  return new Set(lines.flatMap(line => ACL_REFERENCE.test(line)
+    ? line.trim().split(/\s+/).filter(word => /^[1-9]\d?$/.test(word)).map(Number) : []));
+}
+
+function readNumberedAcls(text) {
+  const lists = new Map();
+  let rules = null;
+  for (const line of text.split(/[\r\n]+/)) {
+    const header = /^\s*(Standard|Extended) IP access list (\S+)\s*$/i.exec(line);
+    if (header) {
+      const numbered = /^[1-9]\d?$/.test(header[2]);
+      rules = numbered && header[1].toLowerCase() === 'standard' ? [] : null;
+      if (numbered) lists.set(Number(header[2]), rules);
+    } else if (rules && /^\s+\S/.test(line)) {
+      rules.push(aclRule(line));
+    } else if (/^\S/.test(line)) {
+      rules = null;
+    }
+  }
+  return lists;
+}
+
+function prepareLegacyNtp(stanzas, {lists, references}) {
+  if ([lists, references].some(reply => typeof reply !== 'string' ||
+      /(?:^|[\r\n])\s*%\s*(?:Invalid|Incomplete|Ambiguous|Error|Authorization|Unrecognized)/i.test(reply))) {
+    throw Error('De bestaande ACL’s op de fysieke Catalyst konden niet worden uitgelezen.');
+  }
+  const definitions = new Map();
+  const bindings = new Map();
+  const existing = readNumberedAcls(lists);
+  const inUse = referencedNumbers(references.split(/[\r\n]+/));
+  const sourceNumbers = referencedNumbers(stanzas.flatMap(stanza => stanza.map(({line}) => line)));
+  const allocated = new Set();
+  for (const binding of stanzas) {
+    const match = NAMED_NTP_ACL.exec(binding[0].line);
+    if (!match) continue;
+    const [, role, name] = match;
+    let replacement = definitions.get(name);
+    if (!replacement) {
+      const matches = stanzas.filter(([head]) => STANDARD_ACL.exec(head.line)?.[1] === name);
+      const rules = matches[0]?.slice(1).filter(({line}) => line.trim() && normalized(line) !== 'exit');
+      if (matches.length !== 1 || !rules?.length || rules.some(({line}) => !/^\s+(?:\d+\s+)?(?:permit|deny|remark)\s+\S/i.test(line))) {
+        throw Error(`De standaard-ACL ${name} voor NTP kon niet eenduidig worden vertaald voor IOS 12.2.`);
+      }
+      const [definition] = matches;
+      const expected = rules.map(({line}) => aclRule(line)).join('\n');
+      const reusable = Array.from(existing).find(([number, current]) => !sourceNumbers.has(number) &&
+        !allocated.has(number) && current?.join('\n') === expected)?.[0];
+      const number = reusable ?? Array.from({length:99}, (_, i) => 99 - i).find(value =>
+        !existing.has(value) && !inUse.has(value) && !sourceNumbers.has(value) && !allocated.has(value));
+      if (number === undefined) throw Error('Er is geen vrij standaard-ACL-nummer voor NTP op dit toestel.');
+      allocated.add(number);
+      const keepNamed = stanzas.some(stanza => stanza !== definition && NAMED_NTP_ACL.exec(stanza[0].line)?.[2] !== name &&
+        stanza.some(({line}) => ACL_REFERENCE.test(line) && line.trim().split(/\s+/).includes(name)));
+      replacement = {definition, rules, number, reuse:reusable !== undefined, keepNamed};
+      definitions.set(name, replacement);
+    }
+    bindings.set(binding, `ntp access-group ${role.toLowerCase()} ${replacement.number}`);
+  }
+  return {bindings, definitions:new Map(Array.from(definitions.values(), entry => [entry.definition, entry])), numbers:[...allocated]};
+}
+
 function compactAccessParking(config, changes, hostname) {
   const original = {config, changes, parkingRanges: []};
   if (!isCatalyst2960AccessSwitch(hostname)) return original;
@@ -159,13 +245,14 @@ function compactAccessParking(config, changes, hostname) {
   return parkingRanges.length ? {config:lines.join(newline), changes, parkingRanges} : original;
 }
 
-export function prepareCatalyst2960(rawConfig, {compactRanges = false} = {}) {
+export function prepareCatalyst2960(rawConfig, {compactRanges = false, legacyAcls} = {}) {
   const changes = {
     version: 0, ipv4Cef: 0, ipv6Cef: 0, forwardProtocolNd: 0,
     sshCipherPolicies: 0, auxiliaryLines: 0, selfSignedPki: 0, emptyControlPlane: 0,
     negotiation: 0, portfast: 0, trunkEncapsulation: 0, vlanDeclarations: 0,
   };
   const stanzas = splitStanzas(rawConfig);
+  const legacyNtp = legacyAcls ? prepareLegacyNtp(stanzas, legacyAcls) : null;
   const missingVlans = missingLabVlans(stanzas);
   const vlanInsertion = missingVlans.length && stanzas.find(([head]) => {
     const command = normalized(head.line);
@@ -192,6 +279,27 @@ export function prepareCatalyst2960(rawConfig, {compactRanges = false} = {}) {
       for (const vlan of missingVlans) output.push(`vlan ${vlan}`, separator, ' exit', separator, '!', separator);
     }
 
+    const ntpAcl = legacyNtp?.definitions.get(stanza);
+    const ntpBinding = legacyNtp?.bindings.get(stanza);
+    if (ntpAcl) {
+      const separator = newline || '\n';
+      if (ntpAcl.keepNamed) {
+        for (const child of stanza) output.push(child.line, child.newline);
+        if (!ntpAcl.reuse && !stanza.some(child => normalized(child.line) === 'exit')) output.push(' exit', separator);
+      }
+      if (!ntpAcl.reuse) {
+        output.push(`ip access-list standard ${ntpAcl.number}`, separator);
+        for (const rule of ntpAcl.rules) output.push(rule.line, rule.newline || separator);
+        output.push(' exit', separator);
+      }
+      continue;
+    }
+    if (ntpBinding) {
+      output.push(ntpBinding, newline);
+      for (const child of stanza.slice(1)) output.push(child.line, child.newline);
+      continue;
+    }
+
     if (beforeHeader && command && !PREAMBLE.test(line)) {
       beforeHeader = false;
       if (/^version[ \t]+15\.2[ \t]*$/i.test(line)) {
@@ -214,7 +322,8 @@ export function prepareCatalyst2960(rawConfig, {compactRanges = false} = {}) {
     }
   }
   const config = output.join('');
-  if (!compactRanges) return {config, changes};
+  const legacy = legacyNtp ? {numberedNtpAcls:legacyNtp.numbers} : {};
+  if (!compactRanges) return {config, changes, ...legacy};
   const hostnames = stanzas.flatMap(([head]) => /^hostname (\S+)$/.exec(normalized(head.line))?.[1] ?? []);
-  return compactAccessParking(config, changes, hostnames.length === 1 ? hostnames[0] : null);
+  return {...compactAccessParking(config, changes, hostnames.length === 1 ? hostnames[0] : null), ...legacy};
 }

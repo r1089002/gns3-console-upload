@@ -2,7 +2,7 @@ import {SERIAL_WRITES_ENABLED,SOURCE_ORIGINS} from './upload-settings.mjs?v=2026
 import {describeSNMP,iosIPv4CefRunning,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261130-snmp-log-1';
 import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261126-1';
 import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage,iosOutputPage} from './upload-terminal.mjs?v=20261130-snmp-log-1';
-import {isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261130-access-ranges-1';
+import {hasNamedNtpAcl,identifyCatalyst2960,isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261130-c2960-legacy-1';
 import {prepareC8200L} from './ios-c8200l.mjs?v=20261126-2';
 import {isCatalyst3750X48P,isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261130-access-ranges-1';
 import {attachRackPanel} from './rack-panel.mjs?v=20261130-core-upload-1';
@@ -142,7 +142,7 @@ function renderConsole() {
  updateSend();
  rackPanel?.update();
 }
-function selectedUpload({excludeIpCef=false,catalyst3750X48P=false}={}){
+function selectedUpload({excludeIpCef=false,catalyst3750X48P=false,catalyst2960,legacyAcls}={}){
  const excludeNoIpRouting=Boolean(routingFilter.checked&&source.noIpRoutingCount);
  const excludeVirtualSNMPEngineId=Boolean(snmpFilter.checked&&snmpDescription?.excludesEngineId);
  if(rack4Filter.checked){
@@ -160,8 +160,11 @@ function selectedUpload({excludeIpCef=false,catalyst3750X48P=false}={}){
   };
  }
  if(catalystFilter.checked){
-  const {config,changes,parkingRanges}=prepareCatalyst2960(source.rawConfig,{compactRanges:true});
-  return {...prepareRunning(config,{excludeNoIpRouting,excludeVirtualSNMPEngineId}),catalystChanges:changes,parkingRanges};
+  const {config,changes,parkingRanges,numberedNtpAcls}=prepareCatalyst2960(source.rawConfig,{compactRanges:true,legacyAcls});
+  return {
+   ...prepareRunning(config,{excludeNoIpRouting,excludeVirtualSNMPEngineId,excludeVersionHeader:Boolean(catalyst2960?.legacy)}),
+   catalystChanges:changes,parkingRanges,numberedNtpAcls,
+  };
  }
  return excludeNoIpRouting||excludeVirtualSNMPEngineId
   ?prepareRunning(source.rawConfig,{excludeNoIpRouting,excludeVirtualSNMPEngineId}) :source;
@@ -283,7 +286,7 @@ function renderUploadConfig(options){
   ? ` ${plan.parkingRanges.reduce((sum,range)=>sum+range.commandsSaved,0)} consoleopdrachten minder door interface range.` : '';
  $('catalyst2960-note').textContent=changes
   ? `${Object.values(changes).reduce((sum,value)=>sum+value,0)} aanpassingen.${vlanNote}${rangeNote} Bekijk hieronder de verzendlijst. SSH-algoritmes en het eigen certificaat volgen de mogelijkheden van de fysieke switch.`
-  : 'Zet dit aan voor de fysieke WS-C2960-24TT-L of WS-C2960-24TC-L met IOS 15.0(2)SE. Het model wordt vóór de upload gecontroleerd.';
+  : 'Voor de WS-C2960-24TT-L en WS-C2960-24TC-L met IOS 15.0(2)SE of IOS 12.2(55)SE LAN Base K9. De uploader controleert model en IOS-versie vóór de upload.';
  const total=commands.length+included+1+(snmpFilter.checked?snmpDescription.operationCount:0);
  $('config').textContent=config;
  const estimatePlatform='Catalyst 3750-X'+(uploadPlan.canSkipIpCef?' met actieve IPv4 CEF':'');
@@ -781,6 +784,7 @@ $('send').onclick = async event => {
  const signal = (operation = new AbortController()).signal;
  const includeSaveCommands = !saveFilter.checked;
  const snmpProfile = snmpFilter.checked ? { auth: snmpAuth.value, priv: snmpPriv.value } : undefined;
+ const refillSNMP = snmpProfile && snmpFill === 'ready';
  clearSNMPCredentials();
  busy = true;
  confirmed = 0;
@@ -839,9 +843,23 @@ $('send').onclick = async event => {
    await verifyC8200L(exchange);
   }
   if(plan.catalystChanges){
-   const identity = await exchange('show version | include Model number|Cisco IOS Software');
-   if(!/^[ \t]*Model number[ \t]*:[ \t]*WS-C2960-24(?:TT|TC)-L[ \t]*$/mi.test(identity.replace(/\r/g,'\n'))||!/\bVersion 15\.0\(2\)SE\d*\b/i.test(identity)){
-    throw Error('Dit profiel vereist IOS 15.0(2)SE op een WS-C2960-24TT-L of WS-C2960-24TC-L.');
+   const catalyst2960=identifyCatalyst2960(await exchange('show version | include Model number|Cisco IOS Software'));
+   if(!catalyst2960){
+    throw Error('Dit profiel vereist een WS-C2960-24TT-L of WS-C2960-24TC-L met IOS 15.0(2)SE of IOS 12.2(55)SE LAN Base K9.');
+   }
+   if(catalyst2960.legacy){
+    let legacyAcls;
+    if(hasNamedNtpAcl(plan.commands)){
+     const lists=await exchange('show ip access-lists',{pagedRead:true});
+     const references=await exchange('show running-config | include access-list|access-class|access-group|match ip address|distribute-list|^snmp-server group',{pagedRead:true});
+     legacyAcls={lists,references};
+    }
+    if(signal.aborted)throw Error('Upload gestopt.');
+    renderUploadConfig({catalyst2960,legacyAcls});
+    plan=uploadPlan;
+    if(plan.numberedNtpAcls?.length){
+     planNotes.push(`NTP-toegangsregels vertaald naar ACL ${plan.numberedNtpAcls.join(', ')} voor IOS ${catalyst2960.version}.`);
+    }
    }
   }
   const result = await sendIOS(plan, exchange, {
@@ -880,6 +898,7 @@ $('send').onclick = async event => {
    if (consoleState === 'open') showPromptHint();
    renderUploadConfig();
    renderConsole();
+   if(outcome==='error'&&!configurationStarted&&refillSNMP)void fillSNMPCredentials();
    if (!consoleInput.disabled) consoleInput.focus();
    if (outcome === 'done' && !signal.aborted) (rackPanel?.celebrate ?? celebrateUpload)();
   }
