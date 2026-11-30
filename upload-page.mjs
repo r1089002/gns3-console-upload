@@ -8,7 +8,6 @@ import {isCatalyst3750X48P,isRack4CoreName,prepareRack4Core} from './ios-rack4-c
 import {attachRackPanel} from './rack-panel.mjs?v=20261130-core-upload-1';
 import {celebrateUpload} from './upload-confetti.mjs?v=20261128-1';
 import {showCacheVerification} from './cache-verification.mjs?v=20261128-audit-1';
-import {maskedSNMPPreview} from './upload-private-snmp.mjs?v=20261130-snmp-1';
 const $=id=>document.getElementById(id);let job=null,origin=null,accept=null,source=null,session=null,cleanupPending=false,ended=false,busy=false,operation=null,confirmed=0,receivedAt=null,ageTimer=null,ageMinute=-1;
 const saveFilter=$('hide-save-commands');
 const routingFilter=$('filter-no-ip-routing');
@@ -18,6 +17,7 @@ const rack4Filter=$('rack4-core-profile');
 const rack4Member=$('rack4-core-member');
 let uploadPlan=null;
 const snmpFilter=$('snmp-profile');
+const snmpDetails=$('snmp-details');
 const snmpAuth=$('snmp-auth');
 const snmpPriv=$('snmp-priv');
 let snmpDescription=null;
@@ -167,23 +167,30 @@ function selectedUpload({excludeIpCef=false,catalyst3750X48P=false}={}){
   ?prepareRunning(source.rawConfig,{excludeNoIpRouting,excludeVirtualSNMPEngineId}) :source;
 }
 function renderSNMPPreview() {
- $('snmp-preview').textContent = maskedSNMPPreview(source);
+ const rules = snmpDetails.open && snmpDescription ? describeSNMP(source, {
+  auth: validSNMPCredential(snmpAuth.value) ? snmpAuth.value : undefined,
+  priv: validSNMPCredential(snmpPriv.value) ? snmpPriv.value : undefined,
+ }) : snmpDescription;
+ $('snmp-preview').textContent = rules?.lines.join('\n') || '';
 }
 function clearSNMPCredentials() {
  snmpGeneration++;
  snmpFill = '';
  snmpAuth.value = '';
  snmpPriv.value = '';
+ renderSNMPPreview();
 }
 async function fillSNMPCredentials() {
- if (!rackPanel?.readSNMPCredentials || !source || !snmpDescription) return;
+ if (leaving || busy || !rackPanel?.readSNMPCredentials || !source || !snmpDescription ||
+     snmpFill === 'loading' || snmpAuth.value || snmpPriv.value) return;
  const generation = ++snmpGeneration;
  const selected = source;
  snmpFill = 'loading';
  renderSNMP();
  updateSend();
  const keys = await rackPanel.readSNMPCredentials(selected.hostname);
- if (leaving || generation !== snmpGeneration || selected !== source || !snmpFilter.checked) return;
+ if (leaving || generation !== snmpGeneration || selected !== source ||
+     (!snmpFilter.checked && !snmpDetails.open)) return;
  if (keys) {
   snmpAuth.value = keys.auth;
   snmpPriv.value = keys.priv;
@@ -195,10 +202,10 @@ async function fillSNMPCredentials() {
 function renderSNMP(){
  snmpDescription=source?describeSNMP(source):null;
  $('snmp-control').hidden=!source;
- $('snmp-details').hidden=!snmpDescription;
+ snmpDetails.hidden=!snmpDescription;
  if(!snmpDescription){
   snmpFilter.checked=false;
-  $('snmp-details').open=false;
+  snmpDetails.open=false;
   clearSNMPCredentials();
  }
  $('snmp-credentials').hidden=!snmpFilter.checked;
@@ -909,10 +916,15 @@ rack4Filter.onchange = rack4Member.onchange = () => {
  if (rack4Filter.checked && uploadPlan) $('config-details').open = true;
 };
 snmpFilter.onchange = () => {
- if(!snmpFilter.checked)clearSNMPCredentials();
+ if(!snmpFilter.checked && !snmpDetails.open)clearSNMPCredentials();
  renderUploadConfig();
  updateSend();
  if(snmpFilter.checked)void fillSNMPCredentials();
+};
+snmpDetails.ontoggle = () => {
+ if(!snmpDetails.open && !snmpFilter.checked)clearSNMPCredentials();
+ else renderSNMPPreview();
+ if(snmpDetails.open)void fillSNMPCredentials();
 };
 snmpAuth.oninput = snmpPriv.oninput = () => {
  snmpFill='';
