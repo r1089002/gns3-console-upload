@@ -249,7 +249,15 @@ function renderUploadConfig(options){
   updateSend();
   return;
  }
- const plan=uploadPlan;
+ let plan=uploadPlan;
+ if(options===undefined&&plan.rack4Member!==undefined){
+  try {
+   plan=selectedUpload({catalyst3750X48P:true,excludeIpCef:true});
+  } catch {
+   // A source with unsupported Catalyst settings can still have a valid generic Rack 4 plan.
+  }
+ }
+ const estimated=plan!==uploadPlan;
  if(rack4Filter.checked){
   const prefix=`Gi${rack4Member.value}/0/`;
   rack4Note.textContent=`Port-channel1 gebruikt ${prefix}47 en ${prefix}48. ${prefix}25 t/m ${prefix}46 staan uit op VLAN 999.`;
@@ -269,10 +277,13 @@ function renderUploadConfig(options){
   : 'Zet dit aan voor de fysieke WS-C2960-24TT-L of WS-C2960-24TC-L met IOS 15.0(2)SE. Het model wordt vóór de upload gecontroleerd.';
  const total=commands.length+included+1+(snmpFilter.checked?snmpDescription.operationCount:0);
  $('config').textContent=config;
- $('detail').textContent=`${new TextEncoder().encode(config).byteLength.toLocaleString('nl-BE')} bytes · ${total} consoleopdrachten · hostname ${source.hostname}`;
+ const estimatePlatform='Catalyst 3750-X'+(uploadPlan.canSkipIpCef?' met actieve IPv4 CEF':'');
+ $('detail').textContent=estimated
+  ?`${total} consoleopdrachten verwacht · ${estimatePlatform} · hostname ${source.hostname}`
+  :`${new TextEncoder().encode(config).byteLength.toLocaleString('nl-BE')} bytes · ${total} consoleopdrachten · hostname ${source.hostname}`;
  if(!$('upload-progress').value)$('upload-note').textContent=rack4&&!rack4Filter.checked
   ?'Vink Rack 4 aan om de config naar de fysieke core te kunnen sturen.'
-  :`0 van ${total} consoleopdrachten, inclusief configure terminal.`;
+  :estimated?'Definitief aantal na de toestelcontrole.':`0 van ${total} consoleopdrachten, inclusief configure terminal.`;
  const saveNote=included
   ?`${included} ${included===1?'opslagopdracht wordt':'opslagopdrachten worden'} na de running-config uitgevoerd.`
   :filtered
@@ -801,21 +812,19 @@ $('send').onclick = async event => {
    await verifyRack4Core(exchange,plan.rack4Member);
    const catalyst3750X48P=isCatalyst3750X48P(await exchange('show version | include ^Model number',{pagedRead:true}));
    const excludeIpCef=plan.canSkipIpCef&&iosIPv4CefRunning(await exchange('show ip cef summary',{pagedRead:true}));
-   if(catalyst3750X48P||excludeIpCef){
-    if(signal.aborted)throw Error('Upload gestopt.');
-    renderUploadConfig({catalyst3750X48P,excludeIpCef});
-    if(!uploadPlan)throw Error($('rack4-core-note').textContent);
-    plan=uploadPlan;
-    if(excludeIpCef)planNotes.push('ip cef overgeslagen omdat IPv4 CEF al actief is.');
-    if(plan.negotiationChanges)planNotes.push(`Automatische snelheid en duplex ingesteld in de verzendlijst voor ${plan.negotiationChanges} Catalyst 3750-X-poorten.`);
-    if(plan.omittedEmptySections.length)planNotes.push(`Lege bronblokken overgeslagen: ${plan.omittedEmptySections.join(', ')}.`);
-    if(plan.omittedNoIPv6Cef)planNotes.push('IPv6 CEF blijft op dit model aan.');
-    if(plan.parkingRanges.length){
-     const saved=plan.parkingRanges.reduce((total,range)=>total+range.commandsSaved,0);
-     planNotes.push(`Parkeerpoorten gegroepeerd met interface range. ${saved} consoleopdrachten minder.`);
-    }
-    if(planNotes.length)status(planNotes.join(' '));
+   if(signal.aborted)throw Error('Upload gestopt.');
+   renderUploadConfig({catalyst3750X48P,excludeIpCef});
+   if(!uploadPlan)throw Error($('rack4-core-note').textContent);
+   plan=uploadPlan;
+   if(excludeIpCef)planNotes.push('ip cef overgeslagen omdat IPv4 CEF al actief is.');
+   if(plan.negotiationChanges)planNotes.push(`Automatische snelheid en duplex ingesteld in de verzendlijst voor ${plan.negotiationChanges} Catalyst 3750-X-poorten.`);
+   if(plan.omittedEmptySections.length)planNotes.push(`Lege bronblokken overgeslagen: ${plan.omittedEmptySections.join(', ')}.`);
+   if(plan.omittedNoIPv6Cef)planNotes.push('IPv6 CEF blijft op dit model aan.');
+   if(plan.parkingRanges.length){
+    const saved=plan.parkingRanges.reduce((total,range)=>total+range.commandsSaved,0);
+    planNotes.push(`Parkeerpoorten gegroepeerd met interface range. ${saved} consoleopdrachten minder.`);
    }
+   if(planNotes.length)status(planNotes.join(' '));
   }
   if(plan.c8200lChanges){
    await verifyC8200L(exchange);
