@@ -1,5 +1,5 @@
 import {SERIAL_WRITES_ENABLED,SOURCE_ORIGINS} from './upload-settings.mjs?v=20261028-3';
-import {describeSNMP,iosIPv4CefRunning,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261201-snmp-recovery-1';
+import {describeSNMP,iosIPv4CefRunning,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261201-snmp-auto-1';
 import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261126-1';
 import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage,iosOutputPage} from './upload-terminal.mjs?v=20261130-snmp-log-1';
 import {hasNamedNtpAcl,identifyCatalyst2960,isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261130-c2960-legacy-1';
@@ -869,6 +869,10 @@ async function uploadToIOS(event, snmpOnly) {
   }
   const result = await sendIOS(plan, exchange, {
    signal, includeSaveCommands, snmpProfile, snmpOnly,
+   onSNMPRecovery() {
+    phase('uploading', 'SNMP afronden');
+    status('SNMPv3 wordt afgerond. De uploader controleert het bestaande profiel en de gebruiker.');
+   },
    onSNMPVerified(entry) {
     transcript.recordSNMPVerification(entry);
     renderConsole();
@@ -895,12 +899,12 @@ async function uploadToIOS(event, snmpOnly) {
  } catch (error) {
   outcome = signal.aborted ? 'stopped' : 'error';
   const cleanupUnconfirmed = error.code === 'SNMP_MANAGER_CLEANUP_UNCONFIRMED';
-  const canResume = !snmpOnly && plan.c8200lChanges && error.code === 'SNMP_AGENT_DISABLED';
+  const canResume = !snmpOnly && error.snmpRecoveryReady === true;
   message = (signal.aborted && !cleanupUnconfirmed ? 'Upload gestopt.' : serialErrorMessage(error))
    + ' ' + confirmed + ' consoleopdrachten bevestigd.';
   if (canResume) {
    snmpRecoveryPending = true;
-   message += ' Kies SNMP afronden om alleen dit onderdeel te hervatten.';
+   message += ' Controleer de melding en gebruik SNMP afronden om dit onderdeel te hervatten.';
   } else if (configurationStarted) {
    message += ' Controleer de huidige toestand op de fysieke console.';
    if (snmpOnly) snmpRecoveryPending = true;

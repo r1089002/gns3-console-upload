@@ -305,7 +305,7 @@ export function prepareRunning(raw,{excludeNoIpRouting=false,excludeVirtualSNMPE
   noIpRoutingCount:noIpRoutingCommands.size,snmpEngineIdCount:snmpEngineIdCommands.size,bytes:new TextEncoder().encode(raw).byteLength,
  };
 }
-export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,snmpProfile,snmpOnly=false,onProgress=()=>{},onSNMPVerified}={}){
+export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,snmpProfile,snmpOnly=false,onProgress=()=>{},onSNMPRecovery,onSNMPVerified}={}){
  const saveRequested=includeSaveCommands===true&&!snmpOnly;
  const configCommands=saveRequested?(plan?.commandsWithSaves??plan?.commands):plan?.commands;
  const commands=Array.isArray(configCommands)?configCommands.filter(line=>!snmpProfile||!SNMP_ENGINE.test(line)):[];
@@ -330,7 +330,9 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
  const managerConfigured=snmpOnly&&await confirmSNMPBase(exchange,prompt,snmpRules);
  const snmpBefore=snmpProfile?await readSNMPUser(exchange,prompt):null;
  let addUser=snmpBefore==='missing'||snmpBefore==='disabled';
- let total=send.length+saveCommands.length+(addUser?3:0);
+ const canRecoverSNMP=snmpOnly||Boolean(plan.c8200lChanges);
+ const recoveryCommands=canRecoverSNMP&&snmpBefore==='disabled'?4:0;
+ let total=send.length+saveCommands.length+(addUser?3:0)+recoveryCommands;
  async function sendCommand(command,{exactPrompt,sensitive=false,rejectIOSMessages=false}={}){
   check();
   let reply;
@@ -370,36 +372,47 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
   if(exitsRange)rangePrompt=undefined;
  }
  if(snmpProfile){
-  if(tail!==`${plan.hostname}#`)throw Error('De ingestelde hostname kon niet worden bevestigd voor het SNMP-profiel.');
-  check();
-  // A disabled agent may still have an existing user that becomes visible after the base settings.
-  const afterActivation=snmpOnly?snmpBefore:snmpBefore==='disabled'?await readSNMPUser(exchange,tail):null;
-  check();
-  if(afterActivation==='disabled'){
-   if(!snmpOnly){
-    throw Object.assign(Error('De SNMP-agent bleef uitgeschakeld na de basisconfiguratie.'),{code:'SNMP_AGENT_DISABLED'});
+  if(tail!==plan.hostname+'#')throw Error('De ingestelde hostname kon niet worden bevestigd voor het SNMP-profiel.');
+  try{
+   check();
+   // An agent disabled at first may reveal an existing user after the base configuration.
+   const afterActivation=snmpOnly?snmpBefore:snmpBefore==='disabled'?await readSNMPUser(exchange,tail):null;
+   check();
+   if(afterActivation==='disabled'){
+    if(!canRecoverSNMP){
+     throw Object.assign(Error('De SNMP-agent bleef uitgeschakeld na de basisconfiguratie.'),{code:'SNMP_AGENT_DISABLED'});
+    }
+    onSNMPRecovery?.();
+    const hasManager=snmpOnly?managerConfigured:await confirmSNMPBase(exchange,tail,snmpRules);
+    if(hasManager)throw Error('De bestaande SNMP-manager staat ingesteld, maar IOS bevestigt de agent niet.');
+    addUser=await recoverDisabledSNMP({
+     exchange,sendCommand,prompt:tail,profile:snmpProfile,
+     onExisting(){total--;onProgress(count,total);},
+    });
+   }else{
+    const foundExisting=afterActivation==='matching'&&addUser;
+    const unusedCommands=recoveryCommands+(foundExisting?3:0);
+    if(unusedCommands){
+     total-=unusedCommands;
+     onProgress(count,total);
+    }
+    if(foundExisting)addUser=false;
+    if(addUser){
+     const configPrompt=tail.slice(0,-1)+'(config)#';
+     await sendCommand('configure terminal',{exactPrompt:configPrompt});
+     await sendCommand(snmpUserCommand(snmpProfile.auth,snmpProfile.priv),{exactPrompt:configPrompt,sensitive:true});
+     await sendCommand('end',{exactPrompt:tail});
+    }
    }
-   if(managerConfigured)throw Error('De bestaande SNMP-manager draait, maar IOS bevestigt de agent niet.');
-   total+=4;
-   addUser=await recoverDisabledSNMP({
-    exchange,sendCommand,prompt:tail,profile:snmpProfile,
-    onExisting(){total--;onProgress(count,total);},
-   });
-  }else if(afterActivation==='matching'){
-   if(addUser){
-    addUser=false;
-    total-=3;
-    onProgress(count,total);
+   check();
+   if(afterActivation!=='matching'&&await readSNMPUser(exchange,tail)!=='matching')throw Error('De SNMP-gebruikersregel werd achteraf niet bevestigd. Controleer de fysieke console.');
+   check();
+  }catch(error){
+   if(canRecoverSNMP&&!snmpOnly&&!signal?.aborted&&error instanceof Error&&error.code!=='SNMP_MANAGER_CLEANUP_UNCONFIRMED'){
+    error.snmpRecoveryReady=true;
    }
-  }else if(addUser){
-   const configPrompt=`${tail.slice(0,-1)}(config)#`;
-   await sendCommand('configure terminal',{exactPrompt:configPrompt});
-   await sendCommand(snmpUserCommand(snmpProfile.auth,snmpProfile.priv),{exactPrompt:configPrompt,sensitive:true});
-   await sendCommand('end',{exactPrompt:tail});
+   throw error;
   }
-  check();
-  if(afterActivation!=='matching'&&await readSNMPUser(exchange,tail)!=='matching')throw Error('De SNMP-gebruikersregel werd achteraf niet bevestigd. Controleer de fysieke console.');
-  check();
   onSNMPVerified?.({username:SNMP_USER,created:addUser});
  }
  for(const command of saveCommands){
