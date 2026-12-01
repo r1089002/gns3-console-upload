@@ -54,6 +54,8 @@ Bij een Cisco-bron met de Zabbix-view, groep en beheer-ACL kun je **SNMP profiel
 
 De uploader controleert eerst de SNMPv3-gebruiker op het fysieke toestel. Hij behoudt een passend account of maakt de ontbrekende gebruiker na de gewone configuratie aan. Het fysieke toestel behoudt zijn eigen Engine ID. De gebruiker wordt vóór eventuele opslag opnieuw via de console gecontroleerd. Controleer de werkelijke uitlezing daarna in Zabbix.
 
+Bij het **C8200L-profiel** verschijnt **SNMP afronden** zodra het SNMP-profiel is aangevinkt. De knop is beschikbaar met de gewone IOS-prompt van het gekozen toestel en de twee ingevulde sleutels. Gebruik de knop bijvoorbeeld nadat de basisconfiguratie door IOS is aanvaard en de agent uit blijft. De actie vergelijkt de actieve SNMP-view, groep en ACL met de bron. Als IOS de agent als uitgeschakeld meldt, activeert de actie tijdelijk de lokale SNMP-manager om een bestaande gebruiker te kunnen zien. Daarna behoudt ze een passend account of maakt ze de ontbrekende gebruiker aan. De tijdelijke instelling wordt verwijderd vóór de eindcontrole. De actie werkt in de running-config. Bewaren voor een herstart is een aparte handeling.
+
 ## Palo Alto via USB-console
 
 Bij **FW-NY** en **FW-BRU** staan de Configcache-datum en het doelprofiel boven de uploadknop. Open **Configuratie bekijken** om de klaargezette `set`-opdrachten te zien. Onder **Andere bron** kun je regels plakken of een beoordeeld lokaal bestand kiezen.

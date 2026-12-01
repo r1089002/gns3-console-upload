@@ -1,5 +1,5 @@
 import {SERIAL_WRITES_ENABLED,SOURCE_ORIGINS} from './upload-settings.mjs?v=20261028-3';
-import {describeSNMP,iosIPv4CefRunning,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261130-snmp-activation-1';
+import {describeSNMP,iosIPv4CefRunning,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261201-snmp-recovery-1';
 import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261126-1';
 import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage,iosOutputPage} from './upload-terminal.mjs?v=20261130-snmp-log-1';
 import {hasNamedNtpAcl,identifyCatalyst2960,isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261130-c2960-legacy-1';
@@ -20,7 +20,9 @@ const snmpFilter=$('snmp-profile');
 const snmpDetails=$('snmp-details');
 const snmpAuth=$('snmp-auth');
 const snmpPriv=$('snmp-priv');
+const finishSNMP=$('finish-snmp');
 let snmpDescription=null;
+let snmpRecoveryPending=false;
 let snmpFill='',snmpGeneration=0;
 const routerName = /^R-/i;
 routingFilter.checked=false;
@@ -77,10 +79,12 @@ function updateSend(){
  const privReady=validSNMPCredential(snmpPriv.value);
  const snmpReady=snmpDescription&&authReady&&privReady;
  const promptReady=rackPromptReady();
- $('send').disabled=!SERIAL_WRITES_ENABLED||!serialAvailable()||!source||!uploadPlan||busy||cleanupPending||
-  (isRack4Source()&&uploadPlan.rack4Member===undefined)||
-  writingManually||helpLinePending||consoleState!=='open'||!transcript.ready||enteringPassword||
-  !promptReady||(snmpFilter.checked&&!snmpReady);
+ const canSend=SERIAL_WRITES_ENABLED&&serialAvailable()&&source&&uploadPlan&&!busy&&!cleanupPending&&
+  !writingManually&&!helpLinePending&&consoleState==='open'&&transcript.ready&&!enteringPassword&&promptReady;
+ $('send').disabled=!canSend||snmpRecoveryPending||(isRack4Source()&&uploadPlan.rack4Member===undefined)||
+  (snmpFilter.checked&&!snmpReady);
+ finishSNMP.hidden=!(uploadPlan?.c8200lChanges&&snmpFilter.checked);
+ finishSNMP.disabled=finishSNMP.hidden||!canSend||!snmpReady||transcript.prompt!==source?.hostname+'#';
  saveFilter.disabled=busy||cleanupPending;
  routingFilter.disabled=busy||cleanupPending;
  catalystFilter.disabled=c8200lFilter.disabled=rack4Filter.disabled=busy||cleanupPending;
@@ -775,14 +779,14 @@ async function verifyRack4Core(exchange, member) {
  }
 }
 
-$('send').onclick = async event => {
- if (!event.isTrusted || $('send').disabled || !session || !source || leaving) return;
+async function uploadToIOS(event, snmpOnly) {
+ if (!event.isTrusted || event.currentTarget.disabled || !session || !source || leaving) return;
  let plan = uploadPlan;
  const verifyPrompt = Boolean(rackPanel) || plan.rack4Member !== undefined;
  const boundPrompt = transcript.prompt;
  const owned = session;
  const signal = (operation = new AbortController()).signal;
- const includeSaveCommands = !saveFilter.checked;
+ const includeSaveCommands = !snmpOnly && !saveFilter.checked;
  const snmpProfile = snmpFilter.checked ? { auth: snmpAuth.value, priv: snmpPriv.value } : undefined;
  const refillSNMP = snmpProfile && snmpFill === 'ready';
  clearSNMPCredentials();
@@ -798,8 +802,9 @@ $('send').onclick = async event => {
  $('upload-progress').value = 0;
  $('upload-value').textContent = '0%';
  $('stop').hidden = false;
- phase('uploading', 'Upload actief');
- status('Console controleren en configuratie overdragen…');
+ phase('uploading', snmpOnly ? 'SNMP controleren' : 'Upload actief');
+ status(snmpOnly ? 'Actieve groep, view en ACL controleren voor SNMPv3…'
+  : 'Console controleren en configuratie overdragen…');
  showConsoleMessage('Je kunt de antwoorden volgen. Handmatige invoer komt na de upload terug.');
  renderConsole();
 
@@ -863,7 +868,7 @@ $('send').onclick = async event => {
    }
   }
   const result = await sendIOS(plan, exchange, {
-   signal, includeSaveCommands, snmpProfile,
+   signal, includeSaveCommands, snmpProfile, snmpOnly,
    onSNMPVerified(entry) {
     transcript.recordSNMPVerification(entry);
     renderConsole();
@@ -876,34 +881,53 @@ $('send').onclick = async event => {
     $('upload-note').textContent = n + ' van ' + total + ' consoleopdrachten door het toestel beantwoord.';
    }
   });
-  message = 'Upload afgerond. ' + result.count + ' consoleopdrachten bevestigd. '
+  message = (snmpOnly ? 'SNMP afgerond. ' : 'Upload afgerond. ') + result.count + ' consoleopdrachten bevestigd. '
    + (result.saved ? 'Opgeslagen als startup-config.' : 'Niet opgeslagen voor herstart.');
+  if (snmpOnly) {
+   $('upload-progress').value = 100;
+   $('upload-value').textContent = '100%';
+   $('upload-note').textContent = 'SNMPv3 bevestigd op de fysieke router.';
+  }
   if (result.snmpProfile === 'existing') message += ' Bestaande SNMP-gebruiker behouden. Controleer de uitlezing in Zabbix.';
   if (result.snmpProfile === 'configured') message += ' SNMP-gebruiker aangemaakt. Controleer de uitlezing in Zabbix.';
   source = null;
+  snmpRecoveryPending = false;
  } catch (error) {
   outcome = signal.aborted ? 'stopped' : 'error';
-  message = (signal.aborted ? 'Upload gestopt.' : serialErrorMessage(error))
-   + ' ' + confirmed + ' consoleopdrachten bevestigd.'
-   + (configurationStarted ? ' Eerdere regels kunnen al actief zijn. Controleer de fysieke console voordat je opnieuw begint.' : ' Er is geen configuratie verstuurd.');
-  if (configurationStarted) source = null;
+  const cleanupUnconfirmed = error.code === 'SNMP_MANAGER_CLEANUP_UNCONFIRMED';
+  const canResume = !snmpOnly && plan.c8200lChanges && error.code === 'SNMP_AGENT_DISABLED';
+  message = (signal.aborted && !cleanupUnconfirmed ? 'Upload gestopt.' : serialErrorMessage(error))
+   + ' ' + confirmed + ' consoleopdrachten bevestigd.';
+  if (canResume) {
+   snmpRecoveryPending = true;
+   message += ' Kies SNMP afronden om alleen dit onderdeel te hervatten.';
+  } else if (configurationStarted) {
+   message += ' Controleer de huidige toestand op de fysieke console.';
+   if (snmpOnly) snmpRecoveryPending = true;
+   else source = null;
+  } else {
+   message += ' Er is geen configuratie verstuurd.';
+  }
  } finally {
   transcript.endUpload();
   busy = false;
   operation = null;
   $('stop').hidden = true;
   if (!leaving) {
-   phase(outcome, outcome === 'done' ? 'Upload voltooid' : outcome === 'stopped' ? 'Gestopt' : 'Upload onderbroken');
+   phase(outcome, outcome === 'done' ? (snmpOnly ? 'SNMP voltooid' : 'Upload voltooid') : outcome === 'stopped' ? 'Gestopt' : 'Upload onderbroken');
    status([message,...planNotes].join(' '));
    if (consoleState === 'open') showPromptHint();
    renderUploadConfig();
    renderConsole();
-   if(outcome==='error'&&!configurationStarted&&refillSNMP)void fillSNMPCredentials();
+   if(outcome==='error'&&source&&refillSNMP)void fillSNMPCredentials();
    if (!consoleInput.disabled) consoleInput.focus();
    if (outcome === 'done' && !signal.aborted) (rackPanel?.celebrate ?? celebrateUpload)();
   }
  }
-};
+}
+
+$('send').onclick = event => uploadToIOS(event, false);
+finishSNMP.onclick = event => uploadToIOS(event, true);
 
 $('stop').onclick = event => {
  if (!event.isTrusted || !busy || !session) return;

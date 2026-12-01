@@ -19,7 +19,11 @@ const SNMP_GROUP='ZBX2026';
 const SNMP_VIEW=`snmp-server view ${SNMP_GROUP} iso included`;
 const SNMP_ACL='ip access-list standard SNMP_ZABBIX';
 const SNMP_GROUP_LINE=`snmp-server group ${SNMP_GROUP} v3 priv read ${SNMP_GROUP} access SNMP_ZABBIX`;
-const SNMP_LOOKUP=`show snmp user ${SNMP_USER}`;
+const SNMP_LOOKUP='show snmp user '+SNMP_USER;
+const SNMP_PROFILE_SHOW='show running-config | include ^snmp-server (view|group|manager)';
+const SNMP_ACL_SHOW='show running-config | section ^'+SNMP_ACL+'$';
+const SNMP_MANAGER='snmp-server manager';
+const SNMP_MANAGER_SHOW='show running-config | include ^'+SNMP_MANAGER+'$';
 const SNMP_ENGINE=/^(?:no[ \t]+)?snmp-server[ \t]+engineid[ \t]+local(?:[ \t]|$)/i;
 const SNMP_GROUP_DECLARATION=/^snmp-server[ \t]+group[ \t]+zbx2026(?:[ \t]|$)/i;
 const SNMP_CONFLICT=/^(?:snmp-server[ \t]+user[ \t]+zbx2026|no[ \t]+(?:snmp-server|ip[ \t]+access-list[ \t]+standard[ \t]+snmp_zabbix))(?:[ \t]|$)/i;
@@ -71,15 +75,20 @@ export function describeSNMP(plan,{auth='[afgeschermd]',priv='[afgeschermd]'}={}
  };
 }
 
-async function readSNMPUser(exchange,prompt){
- const message='Het SNMP-profiel op het fysieke toestel kon niet veilig worden bevestigd.';
+async function readIOSLines(exchange,prompt,command,message,options){
  let reply;
- try{reply=await exchange(SNMP_LOOKUP);}catch{throw Error(message);}
+ try{reply=await exchange(command,options);}catch{throw Error(message);}
  if(typeof reply!=='string')throw Error(message);
  const lines=iosReplyLines(reply);
  if(lines.pop()!==prompt)throw Error(message);
  const echo=lines.shift();
- if(echo!==SNMP_LOOKUP&&!(echo?.startsWith(prompt)&&echo.slice(prompt.length).trimStart()===SNMP_LOOKUP))throw Error(message);
+ if(echo!==command&&!(echo?.startsWith(prompt)&&echo.slice(prompt.length).trimStart()===command))throw Error(message);
+ return lines;
+}
+
+async function readSNMPUser(exchange,prompt){
+ const message='Het SNMP-profiel op het fysieke toestel kon niet veilig worden bevestigd.';
+ const lines=await readIOSLines(exchange,prompt,SNMP_LOOKUP,message);
  if(!lines.length) return 'missing';
  if(lines.length===1&&/^%[ \t]*SNMP agent not enabled$/i.test(lines[0]))return 'disabled';
  const fields=new Map();
@@ -94,6 +103,76 @@ async function readSNMPUser(exchange,prompt){
     !/^sha(?:-?1)?$/i.test(fields.get('authentication protocol'))||!/^aes[- ]?128$/i.test(fields.get('privacy protocol'))||
     (fields.has('rowstatus')&&!/^active$/i.test(fields.get('rowstatus')))) throw Error(message);
  return 'matching';
+}
+
+function normalizeSNMPLine(line){
+ return line.trim().replace(/[ \t]+/g,' ');
+}
+
+function comparableSNMPACL(lines){
+ const rules=lines.map(line=>normalizeSNMPLine(line)
+  .replace(/^\d+ (?=(?:permit|deny|remark) )/,'')
+  .replace(/^(permit|deny) host (?=\d)/,'$1 '));
+ const last=rules.at(-1);
+ const permits=rules.slice(0,-1);
+ // IOS can reorder host entries in a standard ACL. A final deny preserves their meaning.
+ if(/^deny any(?: log)?$/.test(last)&&permits.every(line=>/^permit (?:\d{1,3}\.){3}\d{1,3}$/.test(line))){
+  return [...permits.sort(),last];
+ }
+ return rules;
+}
+
+async function confirmSNMPBase(exchange,prompt,description){
+ const profileError='De actieve SNMP-view of groep wijkt af van het gekozen profiel.';
+ const profile=await readIOSLines(exchange,prompt,SNMP_PROFILE_SHOW,profileError,{pagedRead:true});
+ const lines=profile.map(normalizeSNMPLine);
+ const views=lines.filter(line=>/^snmp-server view ZBX2026(?: |$)/i.test(line));
+ const groups=lines.filter(line=>SNMP_GROUP_DECLARATION.test(line));
+ if(groups.length!==1||groups[0]!==SNMP_GROUP_LINE||views.length!==1||
+    !/^snmp-server view ZBX2026 (?:iso|1|\.1) included$/.test(views[0])||lines.some(line=>line.startsWith('%'))){
+  throw Error(profileError);
+ }
+ const aclError='De actieve SNMP_ZABBIX-ACL wijkt af van het gekozen profiel.';
+ const acl=await readIOSLines(exchange,prompt,SNMP_ACL_SHOW,aclError,{pagedRead:true});
+ if(normalizeSNMPLine(acl.shift()??'')!==SNMP_ACL||
+    JSON.stringify(comparableSNMPACL(acl.filter(line=>line!=='!')))!==
+    JSON.stringify(comparableSNMPACL(description.lines.slice(3,-1)))){
+  throw Error(aclError);
+ }
+ return lines.includes(SNMP_MANAGER);
+}
+
+async function recoverDisabledSNMP({exchange,sendCommand,prompt,profile,onExisting}){
+ const config={exactPrompt:prompt.slice(0,-1)+'(config)#',rejectIOSMessages:true};
+ const exec={exactPrompt:prompt,rejectIOSMessages:true};
+ const cleanupError='Tijdelijke SNMP-manager niet aantoonbaar teruggedraaid. Controleer de fysieke console en herstel zo nodig met no snmp-server manager.';
+ await sendCommand('configure terminal',config);
+ let created=false;
+ try{
+  await sendCommand(SNMP_MANAGER,config);
+  await sendCommand('end',exec);
+  const state=await readSNMPUser(exchange,prompt);
+  if(state==='disabled')throw Error('IOS meldt nog steeds dat de SNMP-agent uit staat.');
+  if(state==='matching'){
+   onExisting();
+  }else{
+   await sendCommand('configure terminal',config);
+   await sendCommand(snmpUserCommand(profile.auth,profile.priv),{...config,sensitive:true});
+   created=true;
+  }
+ }finally{
+  try{
+   const current=iosReplyPrompt(await exchange('\r'));
+   if(current===prompt)await sendCommand('configure terminal',config);
+   else if(current!==config.exactPrompt)throw Error(cleanupError);
+   await sendCommand('no '+SNMP_MANAGER,config);
+   await sendCommand('end',exec);
+   if((await readIOSLines(exchange,prompt,SNMP_MANAGER_SHOW,cleanupError)).length)throw Error(cleanupError);
+  }catch{
+   throw Object.assign(Error(cleanupError),{code:'SNMP_MANAGER_CLEANUP_UNCONFIRMED'});
+  }
+ }
+ return created;
 }
 
 function prefix(value,command){return Boolean(value)&&command.startsWith(value);}
@@ -226,17 +305,19 @@ export function prepareRunning(raw,{excludeNoIpRouting=false,excludeVirtualSNMPE
   noIpRoutingCount:noIpRoutingCommands.size,snmpEngineIdCount:snmpEngineIdCommands.size,bytes:new TextEncoder().encode(raw).byteLength,
  };
 }
-export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,snmpProfile,onProgress=()=>{},onSNMPVerified}={}){
- const configCommands=includeSaveCommands===true?(plan?.commandsWithSaves??plan?.commands):plan?.commands;
+export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,snmpProfile,snmpOnly=false,onProgress=()=>{},onSNMPVerified}={}){
+ const saveRequested=includeSaveCommands===true&&!snmpOnly;
+ const configCommands=saveRequested?(plan?.commandsWithSaves??plan?.commands):plan?.commands;
  const commands=Array.isArray(configCommands)?configCommands.filter(line=>!snmpProfile||!SNMP_ENGINE.test(line)):[];
  if(!commands.every(validUploadCommand)||!endsInConfigEnd(commands))throw Error('De upload bevat een geblokkeerde of onvolledige opdracht.');
- if(snmpProfile&&(!describeSNMP(plan)||!validSNMPCredential(snmpProfile.auth)||!validSNMPCredential(snmpProfile.priv))){
+ const snmpRules=snmpProfile&&describeSNMP(plan);
+ if((snmpProfile||snmpOnly)&&(!snmpRules||!validSNMPCredential(snmpProfile.auth)||!validSNMPCredential(snmpProfile.priv))){
   throw Error('Het SNMP-profiel of de ingevulde sleutels zijn ongeldig.');
  }
- const saves=includeSaveCommands===true?plan.saveCommands:[];
+ const saves=saveRequested?plan.saveCommands:[];
  if(!Array.isArray(saves)||!saves.every(command=>SUPPORTED_SAVE_COMMANDS.has(command)))throw Error('De upload bevat een onbekende opslagopdracht.');
  const saveCommands=[...saves];
- const send=['configure terminal',...commands];
+ const send=snmpOnly?[]:['configure terminal',...commands];
  let count=0;const check=()=>{if(signal?.aborted)throw Error(`Afgebroken na ${count} opdrachten. Eerdere regels kunnen al actief zijn.`);};
  check();
  const initial=await exchange('\r');
@@ -244,22 +325,24 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
  if(/^[\w.-]+>$/.test(prompt))throw Error('De console staat op een IOS-prompt met >. Typ enable in de fysieke console tot je de gewone #‑prompt ziet.');
  if(CONFIG_PROMPT.test(prompt))throw Error('De console staat in een configuratiemodus. Typ end in de fysieke console tot je de gewone #‑prompt ziet.');
  if(!EXEC_PROMPT.test(prompt))throw Error('Het fysieke toestel moet op een normale IOS-prompt met # staan. Controleer de gekozen COM-poort en de aanmelding.');
+ if(snmpOnly&&prompt!==plan.hostname+'#')throw Error('De fysieke console moet de hostname van de gekozen SNMP-bron tonen.');
  check();
+ const managerConfigured=snmpOnly&&await confirmSNMPBase(exchange,prompt,snmpRules);
  const snmpBefore=snmpProfile?await readSNMPUser(exchange,prompt):null;
  let addUser=snmpBefore==='missing'||snmpBefore==='disabled';
  let total=send.length+saveCommands.length+(addUser?3:0);
- async function sendCommand(command,{exactPrompt,sensitive=false,rangeStep=false}={}){
+ async function sendCommand(command,{exactPrompt,sensitive=false,rejectIOSMessages=false}={}){
   check();
   let reply;
   try{reply=sensitive?await exchange(command,{sensitive:true}):await exchange(command);}catch(error){
    if(sensitive)throw Error(`De SNMP-gebruikersregel kon niet worden bevestigd bij opdracht ${count+1}.`);
    throw timeoutAtCommand(error,count+1,command);
   }
-  const rangeRejected=rangeStep&&reply.split(/[\r\n]+/).some(line=>{
+  const rejected=rejectIOSMessages&&reply.split(/[\r\n]+/).some(line=>{
    const message=line.trim();
    return message.startsWith('%')&&!IOS_SYSLOG.test(message);
   });
-  if(IOS_ERROR.test(reply)||rangeRejected){
+  if(IOS_ERROR.test(reply)||rejected){
    const label=DISPLAYABLE_IOS_ERRORS.has(command)?` (${command})`:'';
    if(sensitive)throw Error(`IOS weigerde de SNMP-gebruikersregel bij opdracht ${count+1}.`);
    throw Error(`IOS weigerde opdracht ${count+1}${label}.`);
@@ -282,7 +365,7 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
   let exactPrompt=rangePrompt;
   if(entersRange)exactPrompt=tail.split('(')[0]+'(config-if-range)#';
   if(exitsRange)exactPrompt=rangePrompt.replace('(config-if-range)','(config)');
-  tail=await sendCommand(command,{exactPrompt,rangeStep:entersRange||Boolean(rangePrompt)});
+  tail=await sendCommand(command,{exactPrompt,rejectIOSMessages:entersRange||Boolean(rangePrompt)});
   if(entersRange)rangePrompt=tail;
   if(exitsRange)rangePrompt=undefined;
  }
@@ -290,15 +373,25 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
   if(tail!==`${plan.hostname}#`)throw Error('De ingestelde hostname kon niet worden bevestigd voor het SNMP-profiel.');
   check();
   // A disabled agent may still have an existing user that becomes visible after the base settings.
-  const afterActivation=snmpBefore==='disabled'?await readSNMPUser(exchange,tail):null;
+  const afterActivation=snmpOnly?snmpBefore:snmpBefore==='disabled'?await readSNMPUser(exchange,tail):null;
   check();
-  if(afterActivation==='disabled')throw Error('De SNMP-agent bleef uitgeschakeld na de basisconfiguratie.');
-  if(afterActivation==='matching'){
-   addUser=false;
-   total-=3;
-   onProgress(count,total);
-  }
-  if(addUser){
+  if(afterActivation==='disabled'){
+   if(!snmpOnly){
+    throw Object.assign(Error('De SNMP-agent bleef uitgeschakeld na de basisconfiguratie.'),{code:'SNMP_AGENT_DISABLED'});
+   }
+   if(managerConfigured)throw Error('De bestaande SNMP-manager draait, maar IOS bevestigt de agent niet.');
+   total+=4;
+   addUser=await recoverDisabledSNMP({
+    exchange,sendCommand,prompt:tail,profile:snmpProfile,
+    onExisting(){total--;onProgress(count,total);},
+   });
+  }else if(afterActivation==='matching'){
+   if(addUser){
+    addUser=false;
+    total-=3;
+    onProgress(count,total);
+   }
+  }else if(addUser){
    const configPrompt=`${tail.slice(0,-1)}(config)#`;
    await sendCommand('configure terminal',{exactPrompt:configPrompt});
    await sendCommand(snmpUserCommand(snmpProfile.auth,snmpProfile.priv),{exactPrompt:configPrompt,sensitive:true});
