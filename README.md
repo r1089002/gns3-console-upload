@@ -64,7 +64,7 @@ De fysieke Cisco-console toont de volledige verstuurde opdrachten, ook wanneer I
 
 Bij **FW-NY** en **FW-BRU** staan de Configcache-datum en het doelprofiel boven de uploadknop. Open **Configuratie bekijken** om de klaargezette `set`-opdrachten te zien. Onder **Andere bron** kun je regels plakken of een beoordeeld lokaal bestand kiezen.
 
-Verbind de USB-console en meld je aan tot je de `>`-prompt ziet. Bij toestelcontrole en upload schakelt de pagina de CLI-paginering uit en stelt ze de terminalhoogte en -breedte in op 500. De pagina controleert het fysieke toestel en de candidate voordat ze de configuratiecommando’s verstuurt.
+Verbind de USB-console en meld je aan tot je de `>`-prompt ziet. Het aanmeldwachtwoord is leesbaar tijdens het typen. Na Enter wordt het invulveld gewist. De console toont alle verstuurde opdrachten volledig, inclusief wachtwoorden of sleutels die deel uitmaken van een opdracht. Bij toestelcontrole en upload schakelt de pagina de CLI-paginering uit en stelt ze de terminalhoogte en -breedte in op 500. De pagina controleert het fysieke toestel en de candidate voordat ze de configuratiecommando’s verstuurt.
 
 Voor de beoordeelde cachekopieën van **FW-NY** en **FW-BRU** kiest de pagina automatisch **PA-440 met PAN-OS 10.1**. Bij FW-BRU komen de interfaces vóór de opdrachten die ernaar verwijzen. Zet het vinkje voor de vertaling uit om de bronregels voor 11.2 te bekijken. Een gewijzigde verzendlijst vraagt een nieuwe beoordeling voor 10.1. Bij een upload controleert de pagina het model, de PAN-OS-reeks en de candidate.
 

@@ -1,6 +1,6 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
-import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-mgt-1';
-import { ConsoleTranscript } from './upload-terminal.mjs?v=20261122-1';
+import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
+import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
 import { PAN_INPUT_MAX_BYTES, PAN_PAGER_PROMPT, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXml, stagePAN } from './pan-upload-core.mjs?v=20261201-mgt-1';
 import { PA440_101_TRAIN, preparePa440101 } from './pan-pa440-101.mjs?v=20261201-pan-profile-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
@@ -32,6 +32,10 @@ const passwordPrompt = /^(?:enter\s+)?(?:(?:a\s+)?(?:old|new|current|confirm|re-
 const secretWords = /\b(?:password|secret|phash|community|key-string|pre-shared-key|authentication-key|privacy-key|private-key)\b/i;
 
 class PANTranscript extends ConsoleTranscript {
+  constructor() {
+    super({showSensitive:true});
+  }
+
   promptForLine(line) {
     const prompt = panPrompt(line);
     if (this.mode === 'upload' && (prompt?.user !== this.uploadIdentity?.user ||
@@ -70,6 +74,10 @@ class PANTranscript extends ConsoleTranscript {
     if (passwordPrompt.test(line)) return 'Password:';
     if (this.mode === 'secret') return prompt || '';
     if (partial && !prompt && !loginPrompt.test(line) && !PAN_PAGER_PROMPT.test(line)) return '';
+    const promptEnd = line.search(/[>#]/);
+    const echo = promptEnd > 0 && panPrompt(line.slice(0, promptEnd + 1))
+      ? line.slice(promptEnd + 1).trimStart() : line;
+    if (this.commandEchoLines.includes(echo)) return '';
     if (secretWords.test(line)) return '[Gevoelige console-inhoud afgeschermd]';
     return line;
   }
@@ -78,6 +86,7 @@ class PANTranscript extends ConsoleTranscript {
 let session = null;
 let consoleState = 'closed';
 let transcript = new PANTranscript();
+let enteringPassword = false;
 let writingManually = false;
 let operation = null;
 let checkedDevice = null;
@@ -152,11 +161,11 @@ function render() {
   const manual = open && !operation && !writingManually && !leaving;
   const prompt = panPrompt(transcript.prompt);
   const promptReady = !rackPanel || (open && rackPromptRequested && rackPanel.allowsHostname(prompt?.hostname));
-  const canRead = manual && Boolean(prompt) && !transcript.more && !transcript.password && promptReady;
+  enteringPassword = transcript.password || (enteringPassword && consoleInput.value !== '');
+  const canRead = manual && Boolean(prompt) && !transcript.more && !enteringPassword && promptReady;
   const canCheck = canRead && prompt.mode === 'operational';
   const showMgt = mgtMode();
   const matchingPrompt = checkedDevice?.hostname.toLowerCase() === prompt?.hostname.toLowerCase();
-  const maskInput = transcript.password || (consoleInput.type === 'password' && consoleInput.value !== '');
   $('app').dataset.portState = consoleState;
   $('console-state').textContent = states[consoleState];
   $('console-mode').textContent = operation && open ? operation.label : open ? 'Handmatige invoer' : 'Inactief';
@@ -164,8 +173,8 @@ function render() {
   $('console-connect').disabled = leaving || !serialAvailable || operation !== null || writingManually ||
     (consoleState !== 'closed' && !open);
   $('baud').disabled = consoleState !== 'closed';
-  $('console-prompt').textContent = maskInput ? 'Password:' : transcript.prompt || '—';
-  consoleInput.type = maskInput ? 'password' : 'text';
+  $('console-prompt').textContent = enteringPassword ? 'Password:' : transcript.prompt || '—';
+  consoleInput.placeholder = enteringPassword ? 'Wachtwoord' : 'Commando of reactie';
   consoleInput.disabled = !manual || transcript.more;
   $('console-enter').disabled = consoleInput.disabled;
   $('console-interrupt').disabled = !manual;
@@ -269,7 +278,7 @@ function invalidateMgtProfile() {
 }
 
 function showPromptHint() {
-  if (transcript.password) consoleMessage('Voer het wachtwoord van de fysieke firewall in.');
+  if (transcript.password || enteringPassword) consoleMessage('Voer het wachtwoord van de fysieke firewall in.');
   else if (transcript.login) consoleMessage('Meld je aan op de fysieke firewall.');
   else if (transcript.more) consoleMessage(transcript.mode === 'upload'
     ? 'Gebruik Ctrl+C om terug te keren naar de prompt.'
@@ -375,6 +384,15 @@ $('console-connect').onclick = async event => {
   }
 };
 
+function recordConsoleWrite(command) {
+  const record = transcript.prepareCommand(command);
+  if (!record) return;
+  return () => {
+    record();
+    render();
+  };
+}
+
 async function writeManual(value, input = '', password = false) {
   if (consoleState !== 'open' || operation || writingManually || leaving || !session) return;
   const owned = session;
@@ -384,11 +402,13 @@ async function writeManual(value, input = '', password = false) {
     checkedDevice = null;
     invalidateMgtProfile();
   }
+  const isCommand = !password && Boolean(transcript.prompt);
   transcript.beginInput(input, { password });
+  const onWritten = isCommand ? recordConsoleWrite(input) : undefined;
   consoleInput.value = '';
   render();
   try {
-    await owned.sendInput(value);
+    await owned.sendInput(value, {onWritten});
   } catch (error) {
     if (consoleState === 'open') await closeConsole(owned, serialErrorMessage(error));
   } finally {
@@ -405,7 +425,7 @@ async function writeManual(value, input = '', password = false) {
 function submitManual() {
   if (consoleInput.disabled) return;
   const input = consoleInput.value;
-  if (blockCommit.checked && !transcript.login && consoleInput.type !== 'password') {
+  if (blockCommit.checked && !transcript.login && !enteringPassword) {
     if (isPANCommitCommand(input)) {
       consoleInput.value = '';
       consoleMessage('Commit geblokkeerd. Schakel Commit blokkeren uit om handmatig te committen.');
@@ -417,7 +437,7 @@ function submitManual() {
       return;
     }
   }
-  void writeManual(input + '\r', input, consoleInput.type === 'password');
+  void writeManual(input + '\r', input, enteringPassword);
 }
 
 $('console-form').onsubmit = event => event.preventDefault();
@@ -518,7 +538,10 @@ async function runConsole(label, action) {
   consoleMessage('Handmatige invoer komt terug zodra deze consolebewerking klaar is.');
   render();
   try {
-    const exchange = (command, options) => owned.exchange(command, options);
+    const exchange = (command, options) => owned.exchange(command, {
+      ...options,
+      onWritten: recordConsoleWrite(command),
+    });
     await action(exchange, controller.signal, prompt);
   } finally {
     transcript.endUpload();
