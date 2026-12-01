@@ -62,11 +62,11 @@ De fysieke Cisco-console toont de volledige verstuurde opdrachten, ook wanneer I
 
 ## Palo Alto via USB-console
 
-Bij **FW-NY** en **FW-BRU** staan de Configcache-datum en het doelprofiel boven de uploadknop. Open **Configuratie bekijken** om de klaargezette `set`-opdrachten te zien. Onder **Andere bron** kun je regels plakken of een beoordeeld lokaal bestand kiezen.
+Bij **FW-NY** en **FW-BRU** staan de Configcache-datum en het doelprofiel boven de uploadknop. Kies bij **PAN-OS-doelversie** de reeks van de aangesloten firewall en open **Configuratie bekijken** om de klaargezette `set`-opdrachten te zien.
 
 Verbind de USB-console en meld je aan tot je de `>`-prompt ziet. Het aanmeldwachtwoord is leesbaar tijdens het typen. Na Enter wordt het invulveld gewist. De console toont alle verstuurde opdrachten volledig, inclusief wachtwoorden of sleutels die deel uitmaken van een opdracht. Bij toestelcontrole en upload schakelt de pagina de CLI-paginering uit en stelt ze de terminalhoogte en -breedte in op 500. De pagina controleert het fysieke toestel en de candidate voordat ze de configuratiecommando’s verstuurt.
 
-Voor de beoordeelde cachekopieën van **FW-NY** en **FW-BRU** kiest de pagina automatisch **PA-440 met PAN-OS 10.1**. Bij FW-BRU komen de interfaces vóór de opdrachten die ernaar verwijzen. Zet het vinkje voor de vertaling uit om de bronregels voor 11.2 te bekijken. Een gewijzigde verzendlijst vraagt een nieuwe beoordeling voor 10.1. Bij een upload controleert de pagina het model, de PAN-OS-reeks en de candidate.
+De profielen **PAN-OS 10.1** en **PAN-OS 10.2** ondersteunen de beoordeelde cachekopieën voor PA-440 en PA-220. **Bronversie** toont de oorspronkelijke USB-regels voor de PA-VM. Een gewijzigde kopie vraagt een nieuwe beoordeling voor een vertaling. Een upload controleert het model, de gekozen PAN-OS-reeks en de candidate. [Compatibele firmware per model](https://docs.paloaltonetworks.com/compatibility-matrix/reference/supported-os-releases-by-model/palo-alto-networks-next-gen-firewalls)
 
 **Commit blokkeren** staat standaard aan bij elke Palo Alto-toestelkeuze en elke nieuwe USB-verbinding. De optie houdt handmatige `commit`-opdrachten tegen in de console van de uploader. Je kunt de candidate blijven bekijken en valideren. Zet de optie bewust uit als je via die console zelf wilt committen.
 
@@ -74,13 +74,12 @@ De overdracht stopt bij een fout en de status vermeldt de betrokken stap bij ont
 
 ### XML via MGT op de PA-440
 
-1. Kies **XML via MGT · PA-440** bij **Uploadprofiel**. Verbind de USB-console, meld je aan en klik op **MGT controleren via USB**. Je ziet het actieve IPv4-adres, de Ethernet-link en de HTTPS-status.
-2. Gebruik **Standaard MGT klaarzetten** wanneer de controle ontbrekende instellingen toont. De pagina toont de exacte opdrachten en zet ze alleen in een schone candidate. Activeer ze na validatie met een handmatige commit en controleer MGT opnieuw.
-3. Sluit een Ethernetkabel rechtstreeks aan op **MGT**. Stel de bekabelde adapter van de laptop in op `192.168.1.2/24`. Controleer MGT opnieuw om **Open de PA-440** beschikbaar te maken bij een actieve link.
-4. Gebruik zo nodig **Download basis-XML uit PA-440** om via USB de gecommitte configuratie van het fysieke toestel te downloaden. Gebruik die privé als basis voor de doelconfiguratie. Kies vervolgens de volledige doel-XML voor FW-BRU of FW-NY. De pagina controleert de PAN-OS-reeks en de toestelnaam. **Download import-XML** maakt lokaal een kopie met de huidige MGT-instellingen.
-5. Gebruik op de PA-440 **Device → Setup → Operations**, **Import named config snapshot** en daarna **Load named configuration snapshot**. Valideer de ingeladen candidate vóór een afzonderlijke commit.
+1. Open **Upload config** vanuit GNS3 en kies **XML via MGT · PA-440**. **Download XML uit Configcache** bewaart de laatste beschikbare kopie op je computer. De status toont de opnamedatum, XML-versie en verificatie van de opslag.
+2. Gebruik **MGT controleren via USB** om firmware, beheer-IP, HTTPS en Ethernet-link te vergelijken. Als instellingen ontbreken, kan **Standaard MGT klaarzetten** ze in een schone candidate plaatsen. Activeer ze na een handmatige validatie en commit.
+3. Sluit een Ethernetkabel rechtstreeks aan op **MGT** en gebruik `192.168.1.2/24` op de bekabelde adapter. Een PA-440 met PAN-OS 10.1 vraagt een 10.1-doelbestand als Configcache XML-schema 11.2 levert.
+4. Gebruik op de PA-440 **Device → Setup → Operations**, **Import named config snapshot** en **Load named configuration snapshot**. Valideer de candidate in PAN-OS. [PAN-OS Operations](https://docs.paloaltonetworks.com/ngfw/help/10-1/device/device-setup-operations)
 
-Een 11.2-XML vraagt eerst een vertaling voor een PA-440 op 10.1. De bestandscontrole in de browser controleert structuur, PAN-OS-reeks, toestelnaam en herkenbare placeholders. De firewall voert de compatibiliteitsvalidatie uit. Bewaar de XML privé, want die kan gevoelige configuratie bevatten. [PAN-OS Operations](https://docs.paloaltonetworks.com/ngfw/help/10-1/device/device-setup-operations)
+De ingelogde GNS3-pagina controleert de XML-structuur en de toestelnaam en downloadt het bestand lokaal. De uploadpagina ontvangt controlemetadata. Bewaar de XML privé, want die kan gevoelige configuratie bevatten.
 
 ## Voortgang
 

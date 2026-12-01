@@ -22,7 +22,7 @@ const errors = {
 };
 
 let origin, ticket, current, assetTimer, requestTimer, usb, closing = false;
-let privateSNMP = false;
+let privateSNMP = false, panosXML = false;
 const devices = new Map();
 const buttons = new Map();
 
@@ -88,6 +88,7 @@ function renderRack(rack) {
 function detachPanel() {
   if (!current) return;
   finishSNMP(current);
+  finishXML(current, {error:'cancelled'});
   current.observer?.disconnect();
   if (usb) {
     usb.session.onData = null;
@@ -125,6 +126,26 @@ async function readSNMP(selection, sourceHostname) {
   } catch {
     return null;
   }
+}
+
+function finishXML(selection, result) {
+  const pending = selection.xmlRequest;
+  if (!pending) return;
+  selection.xmlRequest = null;
+  clearTimeout(pending.timer);
+  pending.resolve(result);
+}
+
+function requestXML(selection) {
+  if (selection !== current || closing || selection.pending || selection.xmlRequest || !window.opener || window.opener.closed) {
+    return Promise.resolve({error:'cache_failed'});
+  }
+  const id = crypto.randomUUID().replaceAll('-', '');
+  return new Promise(resolve => {
+    const timer = setTimeout(() => finishXML(selection, {error:'timeout'}), 25000);
+    selection.xmlRequest = {id, timer, resolve};
+    window.opener.postMessage({version:1,type:'rack-upload-xml-download',ticket,request:id,device:selection.entry.id}, origin);
+  });
 }
 
 function deliver(selection) {
@@ -171,7 +192,7 @@ function select(entry, allowPrevious = false) {
 
   const url = new URL(entry.kind === 'panos' ? './palo-upload.html' : './upload.html', location.href);
   url.searchParams.set('rack', '1');
-  url.searchParams.set('v', entry.kind === 'panos' ? '20261201-pan-console-1' : '20261201-cisco-upload-1');
+  url.searchParams.set('v', entry.kind === 'panos' ? '20261201-panos-cache-xml-1' : '20261201-cisco-upload-1');
   if (token.test(launch)) url.searchParams.set('launch', launch);
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');
@@ -202,6 +223,8 @@ window.attachRackUploadPanel = (frameWindow, handlers) => {
     name:selection.entry.name,
     readSNMPCredentials:privateSNMP && selection.entry.kind === 'cisco'
       ? hostname => readSNMP(selection, hostname) : undefined,
+    downloadPanosXML:panosXML && selection.entry.kind === 'panos'
+      ? () => requestXML(selection) : undefined,
     ready() { deliver(selection); },
     update: updateButtons,
     celebrate() { if (selection === current && !closing) celebrateUpload(); },
@@ -252,6 +275,7 @@ window.addEventListener('message', event => {
     origin = event.origin;
     ticket = data.ticket;
     privateSNMP = data.privateSNMP === true;
+    panosXML = data.panosXML === true;
     renderRack(data.rack);
     select(devices.get(data.initial));
   } else if (ticket && event.origin === origin && data.type === 'rack-upload-source' && data.ticket === ticket &&
@@ -260,6 +284,9 @@ window.addEventListener('message', event => {
   } else if (ticket && event.origin === origin && data.type === 'rack-upload-snmp' && data.ticket === ticket &&
       current?.snmpRequest?.id === data.request && current.entry.id === data.device) {
     finishSNMP(current, data.sealed);
+  } else if (ticket && event.origin === origin && data.type === 'rack-upload-xml-result' && data.ticket === ticket &&
+      current?.xmlRequest?.id === data.request && current.entry.id === data.device) {
+    finishXML(current, {metadata:data.metadata, error:data.error});
   }
 });
 

@@ -1,28 +1,26 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_INPUT_MAX_BYTES, PAN_PAGER_PROMPT, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXml, stagePAN } from './pan-upload-core.mjs?v=20261201-mgt-1';
-import { PA440_101_TRAIN, preparePa440101 } from './pan-pa440-101.mjs?v=20261201-pan-profile-1';
+import { PAN_PAGER_PROMPT, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, stagePAN } from './pan-upload-core.mjs?v=20261201-panos-cache-xml-1';
+import { preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261201-panos-cache-xml-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
 import { showCacheVerification } from './cache-verification.mjs?v=20261128-audit-1';
-import { MGT_URL, isPA440RunningXml, prepareMGTXml, readMGTProfile } from './pan-xml-mgt.mjs?v=20261201-mgt-1';
+import { MGT_URL, readMGTProfile } from './pan-xml-mgt.mjs?v=20261201-panos-cache-xml-1';
 
 const $ = id => document.getElementById(id);
 const consoleInput = $('console-input');
 const consoleOutput = $('console-output');
-const configInput = $('configInput');
-const configFile = $('configFile');
-const panos101Profile = $('panos101-profile');
 const blockCommit = $('block-commit');
 const uploadMethod = $('panosMethod');
-const mgtFile = $('mgtFile');
+const targetVersion = $('panosTarget');
 const params = new URLSearchParams(location.search);
 const target = params.get('device');
 const cacheRequested = params.get('source') === 'cache';
 const CACHE_TARGET_MODEL = 'PA-440';
 const targetKnown = target === 'FW-NY' || target === 'FW-BRU';
 const serialAvailable = SERIAL_WRITES_ENABLED && Boolean(navigator.serial) && isSecureContext;
+const cacheDate = new Intl.DateTimeFormat('nl-BE', {dateStyle:'medium', timeStyle:'short', timeZone:'Europe/Brussels'});
 const states = {
   closed: 'Niet verbonden', choosing: 'Poort kiezen', opening: 'Verbinden',
   open: 'Verbonden', closing: 'Poort vrijgeven', blocked: 'Poortstatus onbekend'
@@ -90,19 +88,16 @@ let enteringPassword = false;
 let writingManually = false;
 let operation = null;
 let checkedDevice = null;
-let prepared = null;
 let cachedSource = null;
 let cancelCacheRequest = null;
-let sourceRevision = 0;
-let readingFile = false;
 let leaving = false;
 let rackPanel = null;
 let rackPromptRequested = false;
 let mgtProfile = null;
-let mgtSourceXml = null;
-let mgtImportXml = null;
-let mgtFileRevision = 0;
+let mgtXml = null;
+let downloadingXml = false;
 const mgtMode = () => uploadMethod.value === 'mgt';
+const selectedProfile = () => cachedSource?.profiles.find(profile => profile.id === targetVersion.value);
 $('mgtOpen').href = MGT_URL;
 
 function status(message, phase = 'waiting', label = 'Wacht op console') {
@@ -119,7 +114,6 @@ function progress(count, total) {
 }
 
 function clearReview() {
-  prepared = null;
   $('configPreview').textContent = '';
   $('configPreview').hidden = true;
   $('previewDetails').open = false;
@@ -128,7 +122,6 @@ function clearReview() {
 }
 
 function showPrepared(commands) {
-  prepared = commands;
   $('configCount').textContent = `${commands.length} ${commands.length === 1 ? 'opdracht' : 'opdrachten'} klaargezet.`;
   $('configPreview').textContent = commands.join('\n');
   $('configPreview').hidden = false;
@@ -136,22 +129,20 @@ function showPrepared(commands) {
   progress(0, commands.length);
 }
 
-function showSourceProfile(label, train, verification) {
-  $('cache-label').textContent = label;
-  $('target-profile').textContent = train ? `Doel ${CACHE_TARGET_MODEL} met PAN-OS ${train}` : '';
-  showCacheVerification($('cache-verification'), verification, verification !== undefined);
-  $('cacheSource').hidden = !label;
-}
-
 function showCachedProfile() {
-  const translated = panos101Profile?.checked ? cachedSource.translated : null;
-  const commands = translated ?? cachedSource.commands;
-  cachedSource.train = translated ? PA440_101_TRAIN : cachedSource.sourceTrain;
-  configInput.value = commands.join('\n');
-  showSourceProfile(cachedSource.label, cachedSource.train, cachedSource.verification);
-  showPrepared(commands);
-  status('Bekijk de klaargezette regels. Meld je aan op de fysieke firewall en klik op Naar candidate uploaden.',
-    'ready', 'Regels klaargezet');
+  const profile = selectedProfile();
+  if (!profile) return;
+  $('target-profile').textContent = `Doel ${profile.models.join(' / ')} met PAN-OS ${profile.train}`;
+  $('panosTargetNote').textContent = profile.note ?? '';
+  $('panosTargetNote').hidden = !profile.note;
+  if (profile.commands?.length) {
+    showPrepared(profile.commands);
+    status('Bekijk de klaargezette regels en meld je aan op de USB-console.', 'ready', 'Regels klaargezet');
+  } else {
+    clearReview();
+    progress(0, 0);
+    status(`Voor PAN-OS ${profile.train} vraagt deze Configcache-kopie een nieuwe beoordeling.`, 'error', 'Vertaling ontbreekt');
+  }
   if (consoleState === 'open' && !operation) showPromptHint();
   render();
 }
@@ -165,7 +156,7 @@ function render() {
   const canRead = manual && Boolean(prompt) && !transcript.more && !enteringPassword && promptReady;
   const canCheck = canRead && prompt.mode === 'operational';
   const showMgt = mgtMode();
-  const matchingPrompt = checkedDevice?.hostname.toLowerCase() === prompt?.hostname.toLowerCase();
+  const prepared = Boolean(selectedProfile()?.commands?.length);
   $('app').dataset.portState = consoleState;
   $('console-state').textContent = states[consoleState];
   $('console-mode').textContent = operation && open ? operation.label : open ? 'Handmatige invoer' : 'Inactief';
@@ -180,21 +171,14 @@ function render() {
   $('console-interrupt').disabled = !manual;
   blockCommit.disabled = !manual;
   $('console-more').hidden = !manual || !transcript.more || transcript.mode === 'upload';
-  $('checkDevice').hidden = showMgt || cachedSource !== null;
+  $('checkDevice').hidden = showMgt;
   $('checkDevice').disabled = !canCheck;
   $('physicalDevice').textContent = checkedDevice
     ? `${checkedDevice.hostname} · ${checkedDevice.model} · PAN-OS ${checkedDevice.version} · Serienummer ${checkedDevice.serial}`
     : 'Fysieke firewall nog niet gecontroleerd.';
-  configInput.disabled = operation !== null;
-  $('chooseFile').disabled = operation !== null;
-  $('prepareConfig').disabled = operation !== null || readingFile;
-  if (panos101Profile) {
-    $('panos101-control').hidden = !cachedSource?.profileEligible;
-    $('panos101-note').hidden = Boolean(cachedSource?.translated);
-    panos101Profile.disabled = operation !== null || !cachedSource?.translated;
-  }
-  $('upload').disabled = !targetKnown || !canCheck || !prepared || readingFile ||
-    (!cachedSource && (!checkedDevice || !matchingPrompt));
+  $('target-control').hidden = !cachedSource;
+  targetVersion.disabled = !cachedSource || operation !== null || leaving;
+  $('upload').disabled = !targetKnown || !canCheck || !prepared;
   $('stop').hidden = operation === null;
   $('stop').textContent = operation?.label === 'Toestel controleren' ? 'Controle stoppen' : 'Upload stoppen';
   $('panosMethodLabel').hidden = !targetKnown;
@@ -210,16 +194,15 @@ function render() {
   $('mgtChanges').hidden = !mgtProfile?.commands.length;
   $('mgtNetwork').hidden = !mgtProfile?.ready;
   $('mgtOpen').hidden = !mgtProfile?.ready || mgtProfile.link !== 'up' || operation !== null;
-  mgtFile.disabled = operation !== null || leaving;
-  $('mgtDownload').disabled = operation !== null || !mgtImportXml;
-  $('mgtDownloadBase').disabled = !showMgt || !canRead || !mgtProfile;
-  $('mgtImportHelp').hidden = !mgtImportXml;
+  $('mgtDownload').disabled = !showMgt || !rackPanel?.downloadPanosXML || downloadingXml || leaving;
 
   const serialStep = operation?.label === 'Upload actief' || $('app').dataset.phase === 'done' ? 'upload' :
     !open ? 'connect' : cachedSource && canCheck && prepared ? 'upload' : !checkedDevice ? 'check' : !prepared ? 'prepare' : 'upload';
-  const step = showMgt ? (!open ? 'connect' : !mgtProfile ? 'check' : !mgtImportXml ? 'prepare' : 'upload') : serialStep;
+  const step = showMgt ? (!mgtXml?.metadata ? 'connect' : !mgtProfile ? 'check' :
+    $('mgtImportHelp').hidden ? 'prepare' : 'upload') : serialStep;
+  $('step-connect').textContent = showMgt ? 'XML downloaden' : 'Verbinden';
   $('step-check').textContent = showMgt ? 'MGT controleren' : 'Toestel controleren';
-  $('step-prepare').textContent = showMgt ? 'XML klaarzetten' : 'Regels bekijken';
+  $('step-prepare').textContent = showMgt ? 'XML vergelijken' : 'Regels bekijken';
   $('step-upload').textContent = showMgt ? 'Openen via MGT' : 'Uploaden';
   for (const key of ['connect', 'check', 'prepare', 'upload']) {
     if (key === step) $(`step-${key}`).setAttribute('aria-current', 'step');
@@ -246,35 +229,65 @@ function mgtMessage(message, error = false) {
   readout.classList.toggle('error', error);
 }
 
-function reviewMgtFile() {
-  mgtImportXml = null;
+function reviewMgtXml() {
   const result = $('mgtXmlStatus');
-  result.classList.remove('error');
-  if (!mgtSourceXml) {
-    result.textContent = 'Kies een volledige XML die is voorbereid voor de PAN-OS-reeks van deze PA-440.';
+  const check = $('mgtXmlCheck');
+  const metadata = mgtXml?.metadata;
+  const errors = {
+    cache_updating: 'Configcache haalt een nieuwere kopie op. Probeer straks opnieuw.',
+    cache_empty: 'Configcache heeft nog geen opgeslagen XML voor dit toestel.',
+    access_denied: 'Meld je opnieuw aan bij GNS3 om XML te downloaden.',
+    invalid_token: 'Meld je opnieuw aan bij GNS3 om XML te downloaden.',
+    xml_invalid: 'Configcache gaf geen geldige PAN-OS-configuratie-XML.',
+    xml_device_mismatch: 'De XML bevat de naam van een andere firewall.',
+    timeout: 'GNS3 antwoordde niet op tijd. Probeer opnieuw.',
+  };
+  result.classList.toggle('error', Boolean(mgtXml?.error));
+  check.hidden = !metadata;
+  check.classList.remove('error');
+  $('mgtImportHelp').hidden = true;
+  showCacheVerification($('mgtXmlVerification'), metadata?.verification, Boolean(metadata));
+  if (!metadata) {
+    let message = rackPanel?.downloadPanosXML ? 'De laatst bewaarde XML blijft lokaal op je computer.' :
+      'Open Upload config opnieuw vanuit GNS3 voor de XML-download.';
+    if (downloadingXml) message = 'XML ophalen uit Configcache…';
+    else if (mgtXml?.error) message = Object.hasOwn(errors, mgtXml.error) ? errors[mgtXml.error] :
+      'De XML kon niet worden gedownload. Open Upload config opnieuw vanuit GNS3.';
+    result.textContent = message;
     return;
   }
-  try {
-    mgtImportXml = prepareMGTXml(mgtSourceXml, target, mgtProfile);
-    result.textContent = `XML klaargezet voor ${target}. De importkopie neemt de actieve MGT-instellingen over.`;
-  } catch (error) {
-    result.textContent = error?.code === 'PAN_XML' ? error.message : 'De XML kon niet worden verwerkt.';
-    result.classList.toggle('error', Boolean(mgtProfile));
+  result.textContent = `XML voor ${target} gedownload · XML-schema ${metadata.version} · ${cacheDate.format(new Date(metadata.capturedAt))}.`;
+  const physical = mgtProfile?.device.version;
+  if (metadata.placeholders) {
+    check.textContent = 'De XML bevat afgeschermde of oningevulde waarden. Vul die vóór import in.';
+  } else if (physical && panosTrain(physical) !== panosTrain(metadata.version)) {
+    check.textContent = `Versieverschil. XML-schema ${metadata.version}. De PA-440 draait PAN-OS ${physical}. Gebruik een doel-XML voor ${panosTrain(physical)}.`;
+  } else if (!metadata.standardMgt) {
+    check.textContent = 'De XML bevat afwijkende MGT-instellingen. Controleer het beheeradres en HTTPS vóór import.';
+  } else if (!physical) {
+    check.textContent = 'XML-structuur en toestelnaam gecontroleerd. Controleer MGT via USB om firmware te vergelijken.';
+    return;
+  } else if (!mgtProfile.ready) {
+    check.textContent = 'De PAN-OS-reeks komt overeen. Rond de MGT-voorbereiding op de PA-440 af.';
+    return;
+  } else {
+    check.textContent = 'De PAN-OS-reeks en de standaard MGT-instellingen komen overeen. Valideer de XML in PAN-OS.';
+    $('mgtImportHelp').hidden = false;
+    return;
   }
+  check.classList.add('error');
 }
 
 function setMgtProfile(profile, message, error = false) {
   mgtProfile = profile;
   $('mgtPlan').textContent = profile?.commands.join('\n') ?? '';
   mgtMessage(message, error);
-  reviewMgtFile();
+  reviewMgtXml();
 }
 
 function invalidateMgtProfile() {
   if (!mgtProfile) return;
   setMgtProfile(null, 'Controleer MGT opnieuw via de USB-console.');
-  $('mgtBaseStatus').textContent = 'Gebruik de running-config van dit toestel als basis en bewaar die privé.';
-  $('mgtBaseStatus').classList.remove('error');
 }
 
 function showPromptHint() {
@@ -291,7 +304,7 @@ function showPromptHint() {
     consoleMessage('De toestelprompt is klaar. Klik op MGT controleren via USB.');
   } else if (panPrompt(transcript.prompt)?.mode === 'configuration') {
     consoleMessage('Je staat in de configuratiemodus. Bekijk of valideer de candidate. Gebruik exit voor een nieuwe toestelcontrole.');
-  } else if (transcript.prompt && cachedSource && prepared) {
+  } else if (transcript.prompt && selectedProfile()?.commands?.length) {
     consoleMessage('De operationele prompt is klaar. De identiteit en candidate worden bij de upload gecontroleerd.');
   } else if (transcript.prompt) consoleMessage(checkedDevice
     ? 'De fysieke identiteit is gecontroleerd. Bekijk de regels en de fysieke gegevens voor je uploadt.'
@@ -462,70 +475,8 @@ consoleInput.onkeydown = event => {
   }
 };
 
-configInput.oninput = () => {
-  ++sourceRevision;
-  configFile.value = '';
-  readingFile = false;
-  if (cachedSource) {
-    const train = cachedSource.train;
-    if (cachedSource.profileEligible) cachedSource = {train};
-    showSourceProfile('Handmatig bewerkte regels', train);
-  }
-  clearReview();
-  render();
-};
-
-panos101Profile?.addEventListener('change', event => {
-  if (event.isTrusted && !panos101Profile.disabled && !leaving) showCachedProfile();
-});
-
-$('chooseFile').onclick = event => {
-  if (event.isTrusted && !operation) configFile.click();
-};
-
-configFile.onchange = async () => {
-  const file = configFile.files[0];
-  if (!file || operation || leaving) return;
-  const revision = ++sourceRevision;
-  cachedSource = null;
-  showSourceProfile('');
-  clearReview();
-  configInput.value = '';
-  readingFile = true;
-  render();
-  try {
-    if (!/\.(?:txt|set)$/i.test(file.name)) throw new Error('Bestandstype');
-    if (file.size > PAN_INPUT_MAX_BYTES) {
-      $('configCount').textContent = `Het bestand mag maximaal ${PAN_INPUT_MAX_BYTES / (1024 * 1024)} MiB groot zijn.`;
-      return;
-    }
-    const text = await file.text();
-    if (!leaving && revision === sourceRevision) {
-      configInput.value = text;
-      $('configCount').textContent = 'Bestand geladen. Klik op Regels bekijken.';
-    }
-  } catch {
-    if (!leaving && revision === sourceRevision) $('configCount').textContent = 'Kies een leesbaar .txt- of .set-bestand.';
-  } finally {
-    if (!leaving && revision === sourceRevision) {
-      readingFile = false;
-      configFile.value = '';
-      render();
-    }
-  }
-};
-
-$('prepareConfig').onclick = event => {
-  if (!event.isTrusted || $('prepareConfig').disabled || leaving) return;
-  clearReview();
-  try {
-    showPrepared(preparePAN(configInput.value));
-    $('previewDetails').open = true;
-    if (targetKnown) status('Vergelijk de regels met de gekozen fysieke firewall.', 'ready', 'Regels klaargezet');
-  } catch (error) {
-    $('configCount').textContent = error?.code === 'PAN_INPUT' ? error.message : 'De opdrachten konden niet worden verwerkt.';
-  }
-  render();
+targetVersion.onchange = () => {
+  if (!targetVersion.disabled && !leaving) showCachedProfile();
 };
 
 async function runConsole(label, action) {
@@ -566,71 +517,28 @@ uploadMethod.onchange = () => {
   render();
 };
 
-mgtFile.onchange = async () => {
-  if (operation || leaving) return;
-  const file = mgtFile.files[0];
-  if (!file) return;
-  const revision = ++mgtFileRevision;
-  const result = $('mgtXmlStatus');
-  mgtSourceXml = null;
-  mgtImportXml = null;
-  result.classList.remove('error');
-  result.textContent = 'XML-bestand lezen…';
+$('mgtDownload').onclick = async event => {
+  if (!event.isTrusted || $('mgtDownload').disabled) return;
+  downloadingXml = true;
+  mgtXml = null;
+  reviewMgtXml();
   render();
   try {
-    if (!/\.xml$/i.test(file.name) || file.size > PAN_INPUT_MAX_BYTES) {
-      throw new Error('Bestandstype of grootte');
-    }
-    const text = await file.text();
-    if (leaving || revision !== mgtFileRevision) return;
-    mgtSourceXml = text;
-    reviewMgtFile();
+    const {metadata, error} = await rackPanel.downloadPanosXML();
+    if (leaving) return;
+    const valid = metadata && panosTrain(metadata.version) && typeof metadata.capturedAt === 'string' &&
+      Number.isFinite(Date.parse(metadata.capturedAt)) && typeof metadata.standardMgt === 'boolean' &&
+      typeof metadata.placeholders === 'boolean';
+    mgtXml = valid ? {metadata} : {error:error ?? 'cache_failed'};
   } catch {
-    if (leaving || revision !== mgtFileRevision) return;
-    result.textContent = 'Kies een leesbaar .xml-bestand van maximaal 2 MiB.';
-    result.classList.add('error');
+    if (!leaving) mgtXml = {error:'cache_failed'};
   } finally {
-    if (!leaving && revision === mgtFileRevision) render();
-  }
-};
-
-function downloadXmlFile(xml, filename) {
-  const objectUrl = URL.createObjectURL(new Blob([xml], {type:'application/xml'}));
-  const link = document.createElement('a');
-  link.href = objectUrl;
-  link.download = filename;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-}
-
-$('mgtDownload').onclick = event => {
-  if (!event.isTrusted || !mgtMode() || $('mgtDownload').disabled || !mgtImportXml) return;
-  downloadXmlFile(mgtImportXml, `${target}-PA-440-MGT.xml`);
-};
-
-$('mgtDownloadBase').onclick = event => {
-  if (!event.isTrusted || $('mgtDownloadBase').disabled || !mgtProfile) return;
-  const device = mgtProfile.device;
-  const result = $('mgtBaseStatus');
-  result.textContent = 'Running-config via USB lezen. Dit kan even duren.';
-  result.classList.remove('error');
-  void runConsole('Basis-XML lezen', async (exchange, signal, prompt) => {
-    try {
-      const xml = await readPA440RunningXml(exchange, prompt, device, {signal});
-      if (leaving || signal.aborted || consoleState !== 'open') return;
-      if (!isPA440RunningXml(xml, device.version)) {
-        result.textContent = 'De uitgelezen XML komt niet overeen met de PAN-OS-reeks van dit toestel.';
-        result.classList.add('error');
-        return;
-      }
-      downloadXmlFile(xml, `PA-440-${device.version}-running.xml`);
-      result.textContent = 'Basis-XML gedownload. Bewaar dit bestand privé.';
-    } catch (error) {
-      if (leaving) return;
-      result.textContent = signal.aborted ? 'XML-uitlezing gestopt.' : operationError(error);
-      result.classList.add('error');
+    if (!leaving) {
+      downloadingXml = false;
+      reviewMgtXml();
+      render();
     }
-  });
+  }
 };
 
 $('mgtCheck').onclick = event => {
@@ -696,8 +604,9 @@ $('checkDevice').onclick = event => {
 $('upload').onclick = event => {
   if (!event.isTrusted || $('upload').disabled) return;
   const checkedBeforeUpload = checkedDevice;
-  const requiredTrain = cachedSource?.train;
-  const commands = prepared;
+  const profile = selectedProfile();
+  const commands = profile?.commands;
+  if (!commands?.length) return;
   let confirmed = 0;
   progress(0, commands.length);
   status('Console voorbereiden en fysieke firewall controleren…', 'uploading', 'Upload actief');
@@ -711,8 +620,13 @@ $('upload').onclick = event => {
         throw Object.assign(Error('De fysieke firewall is intussen gewijzigd. Controleer de kabel en vraag opnieuw de toestelprompt op.'), {code:'PAN_IDENTITY'});
       }
       checkedDevice = expectedDevice;
+      const actualModel = expectedDevice.model.toUpperCase();
+      if (!profile.models.includes(actualModel)) {
+        throw Object.assign(Error(`Dit profiel is voor ${profile.models.join(' of ')}. De console meldt ${expectedDevice.model}.`),
+          {code:'PAN_MODEL'});
+      }
       const result = await stagePAN(commands, exchange, {
-        expectedDevice, requiredTrain, requiredModel: requiredTrain ? CACHE_TARGET_MODEL : undefined, signal,
+        expectedDevice, requiredTrain:profile.train, requiredModel:actualModel, signal,
         onProgress(count, total) {
           if (leaving || signal.aborted) return;
           confirmed = count;
@@ -745,7 +659,7 @@ $('stop').onclick = $('mgtStop').onclick = event => {
 };
 
 async function applyCacheSource(data) {
-  if (leaving || sourceRevision) return;
+  if (leaving || cachedSource) return;
   try {
     const train = panosTrain(data.panosVersion);
     const isoDate = typeof data.capturedAt === 'string' &&
@@ -755,17 +669,19 @@ async function applyCacheSource(data) {
       throw Error('Ongeldige bronmetadata');
     }
     const commands = preparePAN(data.config);
-    const profileEligible = Boolean(panos101Profile) && train === '11.2';
-    const translated = profileEligible ? await preparePa440101(commands, target) : null;
-    if (leaving || sourceRevision) return;
-    const dateFormat = new Intl.DateTimeFormat('nl-BE', {dateStyle:'medium', timeStyle:'short', timeZone:'Europe/Brussels'});
-    const label = `Configcache van ${dateFormat.format(captured)} · PAN-OS ${data.panosVersion}` +
+    const profiles = await preparePANUploadProfiles(commands, target, train);
+    if (leaving) return;
+    const label = `Configcache van ${cacheDate.format(captured)} · PAN-OS ${data.panosVersion}` +
       (data.skipped ? ` · ${data.skipped} onderdelen overgeslagen` : '');
-    cachedSource = {sourceTrain:train, commands, translated, profileEligible, label, verification:data.verification ?? 'unverified'};
-    if (panos101Profile) panos101Profile.checked = Boolean(translated);
+    cachedSource = {profiles};
+    $('cache-label').textContent = label;
+    showCacheVerification($('cache-verification'), data.verification, true);
+    $('cacheSource').hidden = false;
+    targetVersion.replaceChildren(...profiles.map(profile => new Option(profile.label, profile.id)));
+    targetVersion.value = profiles.find(profile => profile.id === 'pan101' && profile.commands?.length)?.id ?? 'native';
     showCachedProfile();
   } catch {
-    if (!leaving && !sourceRevision) status('GNS3 gaf geen geldige PAN-OS-verzendlijst door.', 'error', 'Bron geweigerd');
+    if (!leaving) status('GNS3 gaf geen geldige PAN-OS-verzendlijst door.', 'error', 'Bron geweigerd');
   }
 }
 
@@ -779,7 +695,7 @@ function requestCacheSource() {
   const job = Array.from(random, octet => octet.toString(16).padStart(2, '0')).join('');
   const deadline = setTimeout(() => {
     cancel();
-    if (!leaving && !sourceRevision) {
+    if (!leaving) {
       status('Geen antwoord van GNS3. Open Upload config opnieuw.', 'error', 'Bron ontbreekt');
     }
   }, 30000);
@@ -796,7 +712,6 @@ function requestCacheSource() {
         data?.version !== 1 || data.device !== target || data.job !== job ||
         !['panos-cache-source', 'panos-cache-error'].includes(data.type)) return;
     cancel();
-    if (sourceRevision) return;
     if (data.type === 'panos-cache-error') {
       const messages = {
         cache_updating: 'Configcache wordt bijgewerkt. Open Upload config opnieuw zodra de nieuwe kopie beschikbaar is.',
@@ -829,12 +744,8 @@ window.addEventListener('pagehide', () => {
   checkedDevice = null;
   cachedSource = null;
   clearReview();
-  configInput.value = '';
-  configFile.value = '';
-  mgtFile.value = '';
   mgtProfile = null;
-  mgtSourceXml = null;
-  mgtImportXml = null;
+  mgtXml = null;
   consoleInput.value = '';
   consoleOutput.textContent = '';
   transcript = new PANTranscript();
@@ -863,7 +774,8 @@ if (targetKnown) {
     }
     rackPanel.ready();
   } else if (cacheRequested) requestCacheSource();
+  else status('Open Upload config vanuit GNS3 om Configcache te laden.', 'waiting', 'Bron ontbreekt');
 } else status('Open Upload config bij FW-NY of FW-BRU in GNS3.', 'error', 'Kies een firewall');
-if (!rackPanel && !cacheRequested) $('otherSource').open = true;
 if (!serialAvailable) consoleMessage('Gebruik Chrome of Edge via HTTPS om een USB-console te openen.');
+reviewMgtXml();
 render();

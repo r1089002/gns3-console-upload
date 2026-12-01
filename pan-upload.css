@@ -27,7 +27,6 @@
 }
 
 .panos-source strong { color: #1d394d; }
-.panos-profile { margin: 0; }
 
 .panos-method {
   display: grid;
@@ -51,8 +50,6 @@
   border-top: 1px solid #e6ebf1;
 }
 
-.panos-mgt-section label { display: block; font-weight: 600; }
-.panos-mgt-section input[type="file"] { display: block; max-width: 100%; margin-top: 6px; font: inherit; font-size: 13px; }
 .upload-app .panos-mgt-actions { margin-top: 10px; }
 .upload-app .panos-mgt-section button.secondary { background: #fff; color: #176258; border-color: #a6c8be; }
 .panos-mgt-section pre { margin: 0 0 10px; }
@@ -64,8 +61,7 @@
   border-top: 1px solid #e6ebf1;
 }
 
-.upload-app .panos-progress .actions,
-.upload-app .panos-editor .actions { margin-top: 12px; }
+.upload-app .panos-progress .actions { margin-top: 12px; }
 
 .panos-count {
   margin: 16px 0 7px;
@@ -91,28 +87,6 @@
 .upload-app .panos-disclosure pre {
   max-height: 240px;
   margin: 0 10px 10px;
-}
-
-.panos-editor {
-  padding: 0 12px 12px;
-}
-
-.panos-editor textarea {
-  display: block;
-  width: 100%;
-  margin-top: 6px;
-  padding: 9px;
-  resize: vertical;
-  border: 1px solid #bbcad7;
-  border-radius: 6px;
-  background: #fff;
-  color: #172b43;
-  font: 12px/1.55 Consolas, monospace;
-}
-
-.panos-editor textarea:focus-visible {
-  outline: 2px solid #08796a;
-  outline-offset: 2px;
 }
 
 .panos-identity {

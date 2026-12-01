@@ -7,8 +7,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Upload Palo Alto config · Project 2026</title>
   <link rel="stylesheet" href="style.css?v=20261130-core-upload-1">
-  <link rel="stylesheet" href="pan-upload.css?v=20261201-mgt-1">
-  <script type="module" src="pan-upload-page.mjs?v=20261201-pan-console-1"></script>
+  <link rel="stylesheet" href="pan-upload.css?v=20261201-panos-cache-xml-1">
+  <script type="module" src="pan-upload-page.mjs?v=20261201-panos-cache-xml-1"></script>
 </head>
 <body>
 <main class="upload-app" id="app" data-phase="waiting">
@@ -20,7 +20,7 @@
   <section class="page-heading">
     <h1>Upload je Palo Alto-configuratie.</h1>
     <p id="serialIntro" class="intro">Zet voorbereide PAN-OS <code>set</code>-opdrachten via USB-console in de candidate-configuratie.</p>
-    <p id="mgtIntro" class="intro" hidden>Bereid de beheerpoort via USB voor en laad je XML via de webinterface van de PA-440.</p>
+    <p id="mgtIntro" class="intro" hidden>Download de opgeslagen XML uit Configcache. Controleer de PA-440 via USB voordat je het bestand via de beheerpoort laadt.</p>
   </section>
 
   <ol class="stepper" aria-label="Voortgang">
@@ -48,9 +48,11 @@
         <strong id="target-profile"></strong>
         <span id="cache-verification" class="cache-verification" hidden></span>
       </div>
-      <div class="save-control panos-profile" id="panos101-control" hidden>
-        <label class="save-option"><input id="panos101-profile" type="checkbox" autocomplete="off" aria-controls="configInput configPreview"> Gebruik de vertaling voor PAN-OS 10.1</label>
-        <p id="panos101-note" class="progress-note" hidden>Het 10.1-profiel vraagt een nieuwe controle van deze cachekopie.</p>
+      <div id="target-control" hidden>
+        <label class="panos-method" for="panosTarget">PAN-OS-doelversie
+          <select id="panosTarget" autocomplete="off" aria-describedby="panosTargetNote" disabled></select>
+        </label>
+        <p id="panosTargetNote" class="progress-note" role="status" hidden></p>
       </div>
 
       <div class="panos-progress">
@@ -67,18 +69,6 @@
       <details id="previewDetails" class="panos-disclosure" hidden>
         <summary>Configuratie bekijken</summary>
         <pre id="configPreview" tabindex="0" aria-label="Klaargezette PAN-OS-opdrachten" hidden></pre>
-      </details>
-      <details id="otherSource" class="panos-disclosure">
-        <summary>Andere bron</summary>
-        <div class="panos-editor">
-          <label for="configInput">PAN-OS <code>set</code>-opdrachten</label>
-          <textarea id="configInput" rows="6" cols="27" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Plak je set-opdrachten hier"></textarea>
-          <input id="configFile" type="file" accept=".txt,.set" aria-label="Lokaal PAN-OS-bestand" hidden>
-          <div class="actions">
-            <button id="chooseFile" class="secondary" type="button">Kies .txt of .set</button>
-            <button id="prepareConfig" class="secondary" type="button">Regels bekijken</button>
-          </div>
-        </div>
       </details>
       </div>
       <div id="mgtTransfer" hidden>
@@ -97,12 +87,10 @@
           <a id="mgtOpen" target="_blank" rel="noopener noreferrer" hidden>Open de PA-440</a>
         </div>
         <div class="panos-mgt-section">
-          <button id="mgtDownloadBase" class="secondary" type="button" disabled>Download basis-XML uit PA-440</button>
-          <p id="mgtBaseStatus" class="progress-note" role="status">Gebruik de running-config van dit toestel als basis en bewaar die privé.</p>
-          <label for="mgtFile">PAN-OS XML van deze firewall</label>
-          <input id="mgtFile" type="file" accept=".xml,application/xml,text/xml">
-          <p id="mgtXmlStatus" class="console-message" role="status">Kies een volledige XML die is voorbereid voor de PAN-OS-reeks van deze PA-440.</p>
-          <button id="mgtDownload" type="button" disabled>Download import-XML</button>
+          <button id="mgtDownload" type="button" disabled>Download XML uit Configcache</button>
+          <p id="mgtXmlStatus" class="console-message" role="status">Open Upload config vanuit GNS3 voor de XML-download.</p>
+          <p id="mgtXmlVerification" class="cache-verification" hidden></p>
+          <p id="mgtXmlCheck" class="progress-note" role="status" hidden></p>
           <p id="mgtImportHelp" class="progress-note" hidden>Open <strong>Device → Setup → Operations</strong>. Importeer het bestand, laad het in de candidate en valideer de wijzigingen.</p>
         </div>
       </div>
