@@ -66,6 +66,16 @@ Voor de beoordeelde cachekopieën van **FW-NY** en **FW-BRU** kiest de pagina au
 
 De overdracht stopt bij een fout en de status vermeldt de betrokken stap bij ontbrekende seriële uitvoer. Het XML-bestand van de virtuele firewall blijft beschikbaar via Configcache.
 
+### XML via MGT op de PA-440
+
+1. Kies **XML via MGT · PA-440** bij **Uploadprofiel**. Verbind de USB-console, meld je aan en klik op **MGT controleren via USB**. Je ziet het actieve IPv4-adres, de Ethernet-link en de HTTPS-status.
+2. Gebruik **Standaard MGT klaarzetten** wanneer de controle ontbrekende instellingen toont. De pagina toont de exacte opdrachten en zet ze alleen in een schone candidate. Activeer ze na validatie met een handmatige commit en controleer MGT opnieuw.
+3. Sluit een Ethernetkabel rechtstreeks aan op **MGT**. Stel de bekabelde adapter van de laptop in op `192.168.1.2/24`. Controleer MGT opnieuw om **Open de PA-440** beschikbaar te maken bij een actieve link.
+4. Gebruik zo nodig **Download basis-XML uit PA-440** om via USB de gecommitte configuratie van het fysieke toestel te downloaden. Gebruik die privé als basis voor de doelconfiguratie. Kies vervolgens de volledige doel-XML voor FW-BRU of FW-NY. De pagina controleert de PAN-OS-reeks en de toestelnaam. **Download import-XML** maakt lokaal een kopie met de huidige MGT-instellingen.
+5. Gebruik op de PA-440 **Device → Setup → Operations**, **Import named config snapshot** en daarna **Load named configuration snapshot**. Valideer de ingeladen candidate vóór een afzonderlijke commit.
+
+Een 11.2-XML vraagt eerst een vertaling voor een PA-440 op 10.1. De bestandscontrole in de browser controleert structuur, PAN-OS-reeks, toestelnaam en herkenbare placeholders. De firewall voert de compatibiliteitsvalidatie uit. Bewaar de XML privé, want die kan gevoelige configuratie bevatten. [PAN-OS Operations](https://docs.paloaltonetworks.com/ngfw/help/10-1/device/device-setup-operations)
+
 ## Voortgang
 
 Ophalen toont een onbepaalde balk zolang de exporter de switch uitleest; daarna 100% wanneer de volledige config ontvangen en gevalideerd is. Er wordt geen percentage verzonnen. Upload toont het aandeel door IOS beantwoorde opdrachten, inclusief configure terminal/end. Dit is geen onafhankelijke inhoudelijke validatie van de fysieke switchconfig.

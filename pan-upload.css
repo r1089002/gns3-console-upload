@@ -29,6 +29,35 @@
 .panos-source strong { color: #1d394d; }
 .panos-profile { margin: 0; }
 
+.panos-method {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 14px;
+  color: #2d455d;
+  font-weight: 600;
+}
+
+.panos-method select {
+  width: 100%;
+  color: #1d394d;
+  border-color: #bbcad7;
+  padding: 8px;
+  font-weight: 500;
+}
+
+.panos-mgt-section {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #e6ebf1;
+}
+
+.panos-mgt-section label { display: block; font-weight: 600; }
+.panos-mgt-section input[type="file"] { display: block; max-width: 100%; margin-top: 6px; font: inherit; font-size: 13px; }
+.upload-app .panos-mgt-actions { margin-top: 10px; }
+.upload-app .panos-mgt-section button.secondary { background: #fff; color: #176258; border-color: #a6c8be; }
+.panos-mgt-section pre { margin: 0 0 10px; }
+.panos-mgt-section a { color: #08695e; font-weight: 600; }
+
 .panos-progress {
   margin-top: 16px;
   padding-top: 14px;

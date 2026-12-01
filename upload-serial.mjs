@@ -135,10 +135,10 @@ export class SerialSession {
   try{await this.write(bytes,now()+this.operationMs);}
   finally{this.busy=false;}
  }
- async exchange(command,{acceptAdditionalPrompt}={}){
+ async exchange(command,{acceptAdditionalPrompt,timeoutMs}={}){
   const value=command==='\r'?command:command.replace(/\n/g,'\r')+'\r';
   return this.exchangeInput(value,response => /(?:^|\n)[\w.-]+(?:\([^\n]*\))?[#>]\s*$/.test(response.replace(/\r/g,'\n')) ||
-   acceptAdditionalPrompt?.(response));
+   acceptAdditionalPrompt?.(response),{timeoutMs});
  }
  async exchangeInput(value,acceptResponse,{timeoutMs=this.operationMs}={}){
   this.guardOperation();

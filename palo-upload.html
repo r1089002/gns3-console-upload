@@ -7,8 +7,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Upload Palo Alto config · Project 2026</title>
   <link rel="stylesheet" href="style.css?v=20261130-core-upload-1">
-  <link rel="stylesheet" href="pan-upload.css?v=20261128-layout-1">
-  <script type="module" src="pan-upload-page.mjs?v=20261201-pan-profile-1"></script>
+  <link rel="stylesheet" href="pan-upload.css?v=20261201-mgt-1">
+  <script type="module" src="pan-upload-page.mjs?v=20261201-mgt-1"></script>
 </head>
 <body>
 <main class="upload-app" id="app" data-phase="waiting">
@@ -19,7 +19,8 @@
 
   <section class="page-heading">
     <h1>Upload je Palo Alto-configuratie.</h1>
-    <p class="intro">Zet voorbereide PAN-OS <code>set</code>-opdrachten via USB-console in de candidate-configuratie.</p>
+    <p id="serialIntro" class="intro">Zet voorbereide PAN-OS <code>set</code>-opdrachten via USB-console in de candidate-configuratie.</p>
+    <p id="mgtIntro" class="intro" hidden>Bereid de beheerpoort via USB voor en laad je XML via de webinterface van de PA-440.</p>
   </section>
 
   <ol class="stepper" aria-label="Voortgang">
@@ -35,6 +36,13 @@
         <h2 id="targetDevice">Geen firewall geselecteerd</h2>
         <span id="phase-badge" class="phase-badge">Wacht op console</span>
       </div>
+      <label id="panosMethodLabel" class="panos-method" for="panosMethod">Uploadprofiel
+        <select id="panosMethod" autocomplete="off">
+          <option value="serial">Set-opdrachten via USB</option>
+          <option value="mgt">XML via MGT · PA-440</option>
+        </select>
+      </label>
+      <div id="serialTransfer">
       <div id="cacheSource" class="panos-source" role="status" hidden>
         <span id="cache-label"></span>
         <strong id="target-profile"></strong>
@@ -72,6 +80,32 @@
           </div>
         </div>
       </details>
+      </div>
+      <div id="mgtTransfer" hidden>
+        <p id="mgtReadout" class="console-message" role="status">Verbind de USB-console en druk op Enter voor de prompt.</p>
+        <div class="actions panos-mgt-actions">
+          <button id="mgtCheck" type="button" disabled>MGT controleren via USB</button>
+          <button id="mgtStop" class="secondary danger" type="button" hidden>Bewerking stoppen</button>
+        </div>
+        <div id="mgtChanges" class="panos-mgt-section" hidden>
+          <pre id="mgtPlan" aria-label="MGT-opdrachten"></pre>
+          <button id="mgtStage" type="button" class="secondary" disabled>Standaard MGT klaarzetten</button>
+          <p class="progress-note">Verbind MGT rechtstreeks met je laptop. Activeer de instellingen na controle met een handmatige commit.</p>
+        </div>
+        <div id="mgtNetwork" class="panos-mgt-section" hidden>
+          <p class="progress-note">Verbind je Ethernet-adapter rechtstreeks met MGT en gebruik <code>192.168.1.2/24</code> op die adapter.</p>
+          <a id="mgtOpen" target="_blank" rel="noopener noreferrer" hidden>Open de PA-440</a>
+        </div>
+        <div class="panos-mgt-section">
+          <button id="mgtDownloadBase" class="secondary" type="button" disabled>Download basis-XML uit PA-440</button>
+          <p id="mgtBaseStatus" class="progress-note" role="status">Gebruik de running-config van dit toestel als basis en bewaar die privé.</p>
+          <label for="mgtFile">PAN-OS XML van deze firewall</label>
+          <input id="mgtFile" type="file" accept=".xml,application/xml,text/xml">
+          <p id="mgtXmlStatus" class="console-message" role="status">Kies een volledige XML die is voorbereid voor de PAN-OS-reeks van deze PA-440.</p>
+          <button id="mgtDownload" type="button" disabled>Download import-XML</button>
+          <p id="mgtImportHelp" class="progress-note" hidden>Open <strong>Device → Setup → Operations</strong>. Importeer het bestand, laad het in de candidate en valideer de wijzigingen.</p>
+        </div>
+      </div>
     </section>
 
     <section class="console-panel" aria-labelledby="console-title">

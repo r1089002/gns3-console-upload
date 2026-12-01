@@ -108,11 +108,11 @@ function checkAbort(signal) {
   if (signal?.aborted) throw panError('PAN_ABORTED', 'PAN-OS-overdracht afgebroken.');
 }
 
-async function readCommand(exchange, command, signal, step) {
+async function readCommand(exchange, command, signal, step, timeoutMs) {
   checkAbort(signal);
   let output;
   try {
-    output = await exchange(command, {acceptAdditionalPrompt:acceptPrompt, signal});
+    output = await exchange(command, {acceptAdditionalPrompt:acceptPrompt, signal, timeoutMs});
   } catch (error) {
     checkAbort(signal);
     const problem = error?.code === 'SERIAL_TIMEOUT' ? 'Er kwam geen tijdig antwoord' : 'De seriële communicatie werd onderbroken';
@@ -124,7 +124,7 @@ async function readCommand(exchange, command, signal, step) {
   if (PAN_PAGER_PROMPT.test(tail)) {
     throw panError('PAN_PAGER', `De firewall wacht tijdens ${step} op de volgende pagina.`);
   }
-  return {prompt:parsePrompt(tail), lines};
+  return {prompt:parsePrompt(tail), lines, output};
 }
 
 function commandBody(response, command, before) {
@@ -186,6 +186,70 @@ async function inspectPAN(exchange, signal) {
 
 export async function identifyPAN(exchange, {signal} = {}) {
   return (await inspectPAN(exchange, signal)).device;
+}
+
+async function inspectPA440Console(exchange, promptText, signal) {
+  const initial = panPrompt(promptText);
+  if (!initial) throw panError('PAN_PROMPT', 'Druk op Enter en meld je aan op de fysieke firewall.');
+  const operational = initial.text.slice(0, -1) + '>';
+  if (initial.mode === 'configuration') {
+    const response = await readCommand(exchange, 'exit', signal, 'het terugkeren naar de operationele prompt');
+    if (response.prompt?.text !== operational) throw identityError();
+  }
+  await preparePANConsole(exchange, operational, {signal});
+  const {device, prompt} = await inspectPAN(exchange, signal);
+  if (prompt.text !== operational) throw identityError();
+  if (device.model.toUpperCase() !== 'PA-440') {
+    throw panError('PAN_MODEL', `XML via MGT verwacht een PA-440. De console meldt een ${device.model}.`);
+  }
+
+  return {device, prompt};
+}
+
+async function readPANOperational(exchange, command, prompt, signal, step, timeoutMs) {
+  const response = await readCommand(exchange, command, signal, step, timeoutMs);
+  const body = commandBody(response, command, prompt);
+  if (response.prompt?.text !== prompt.text || !body ||
+      body.some(line => /^(?:Invalid syntax|Unknown command|Server error|Error:)/i.test(line))) {
+    throw panError('PAN_MGT', `De firewall gaf geen bevestigd antwoord tijdens ${step}.`);
+  }
+  return {body, output:response.output};
+}
+
+async function withPANXmlOutput(exchange, prompt, signal, read) {
+  const enabled = await readCommand(exchange, 'set cli op-command-xml-output on', signal, 'het instellen van XML-uitvoer');
+  if (enabled.prompt?.text !== prompt.text) throw identityError();
+  try {
+    return await read();
+  } finally {
+    if (!signal?.aborted) {
+      const restored = await readCommand(exchange, 'set cli op-command-xml-output off', signal, 'het herstellen van de console-uitvoer');
+      if (restored.prompt?.text !== prompt.text) throw identityError();
+    }
+  }
+}
+
+export async function inspectPANManagement(exchange, promptText, {signal} = {}) {
+  const {device, prompt} = await inspectPA440Console(exchange, promptText, signal);
+  const {body:interfaceLines} = await readPANOperational(exchange, 'show interface management', prompt, signal,
+    'de uitlezing van de beheerpoort');
+  const {body:system} = await withPANXmlOutput(exchange, prompt, signal, () =>
+    readPANOperational(exchange, 'show config running xpath devices/entry/deviceconfig/system', prompt, signal,
+      'de uitlezing van de actieve MGT-instellingen'));
+  const systemXml = system.join('\n');
+  return {device, interfaceLines, systemXml};
+}
+
+export async function readPA440RunningXml(exchange, promptText, expectedDevice, {signal} = {}) {
+  const {device, prompt} = await inspectPA440Console(exchange, promptText, signal);
+  if (!expectedDevice || Object.keys(identityFields).some(key => device[key] !== expectedDevice[key])) throw identityError();
+  const {output} = await withPANXmlOutput(exchange, prompt, signal, () =>
+    readPANOperational(exchange, 'show config running', prompt, signal, 'de uitlezing van de basis-XML', 150000));
+  const wire = output.replace(/\u001b\[[0-9;]*[Km]/g, '');
+  const start = /<config(?=[\s>])/.exec(wire);
+  const end = wire.lastIndexOf('</config>');
+  if (!start || end <= start.index) throw panError('PAN_XML', 'Geen volledige running-config-XML ontvangen.');
+  return wire.slice(start.index, end + '</config>'.length);
 }
 
 export function panosTrain(version) {
