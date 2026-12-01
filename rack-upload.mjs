@@ -22,7 +22,7 @@ const errors = {
 };
 
 let origin, ticket, current, assetTimer, requestTimer, usb, closing = false;
-let privateSNMP = false, panosXML = false;
+let privateSNMP = false, panosXML = false, panosXML101 = false;
 const devices = new Map();
 const buttons = new Map();
 
@@ -136,7 +136,7 @@ function finishXML(selection, result) {
   pending.resolve(result);
 }
 
-function requestXML(selection) {
+function requestXML(selection, basis) {
   if (selection !== current || closing || selection.pending || selection.xmlRequest || !window.opener || window.opener.closed) {
     return Promise.resolve({error:'cache_failed'});
   }
@@ -144,7 +144,9 @@ function requestXML(selection) {
   return new Promise(resolve => {
     const timer = setTimeout(() => finishXML(selection, {error:'timeout'}), 25000);
     selection.xmlRequest = {id, timer, resolve};
-    window.opener.postMessage({version:1,type:'rack-upload-xml-download',ticket,request:id,device:selection.entry.id}, origin);
+    const request = {version:1,type:'rack-upload-xml-download',ticket,request:id,device:selection.entry.id};
+    if (basis) Object.assign(request, {format:'pan101', basis});
+    window.opener.postMessage(request, origin);
   });
 }
 
@@ -192,7 +194,7 @@ function select(entry, allowPrevious = false) {
 
   const url = new URL(entry.kind === 'panos' ? './palo-upload.html' : './upload.html', location.href);
   url.searchParams.set('rack', '1');
-  url.searchParams.set('v', entry.kind === 'panos' ? '20261201-panos-cache-xml-1' : '20261201-cisco-upload-1');
+  url.searchParams.set('v', entry.kind === 'panos' ? '20261201-pa440-xml-101' : '20261201-cisco-upload-1');
   if (token.test(launch)) url.searchParams.set('launch', launch);
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');
@@ -224,7 +226,8 @@ window.attachRackUploadPanel = (frameWindow, handlers) => {
     readSNMPCredentials:privateSNMP && selection.entry.kind === 'cisco'
       ? hostname => readSNMP(selection, hostname) : undefined,
     downloadPanosXML:panosXML && selection.entry.kind === 'panos'
-      ? () => requestXML(selection) : undefined,
+      ? basis => requestXML(selection, basis) : undefined,
+    panosXML101,
     ready() { deliver(selection); },
     update: updateButtons,
     celebrate() { if (selection === current && !closing) celebrateUpload(); },
@@ -276,6 +279,7 @@ window.addEventListener('message', event => {
     ticket = data.ticket;
     privateSNMP = data.privateSNMP === true;
     panosXML = data.panosXML === true;
+    panosXML101 = panosXML && data.panosXML101 === true;
     renderRack(data.rack);
     select(devices.get(data.initial));
   } else if (ticket && event.origin === origin && data.type === 'rack-upload-source' && data.ticket === ticket &&

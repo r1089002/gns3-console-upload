@@ -8,7 +8,7 @@
   <title>Upload Palo Alto config · Project 2026</title>
   <link rel="stylesheet" href="style.css?v=20261130-core-upload-1">
   <link rel="stylesheet" href="pan-upload.css?v=20261201-panos-cache-xml-1">
-  <script type="module" src="pan-upload-page.mjs?v=20261201-panos-cache-xml-1"></script>
+  <script type="module" src="pan-upload-page.mjs?v=20261201-pa440-xml-101"></script>
 </head>
 <body>
 <main class="upload-app" id="app" data-phase="waiting">
@@ -87,11 +87,17 @@
           <a id="mgtOpen" target="_blank" rel="noopener noreferrer" hidden>Open de PA-440</a>
         </div>
         <div class="panos-mgt-section">
-          <button id="mgtDownload" type="button" disabled>Download XML uit Configcache</button>
+          <label id="mgtXmlFormatLabel" class="panos-method" for="mgtXmlFormat" hidden>XML-doelversie
+            <select id="mgtXmlFormat" autocomplete="off">
+              <option value="pan101">PAN-OS 10.1 · PA-440</option>
+              <option value="original">Oorspronkelijke XML uit Configcache</option>
+            </select>
+          </label>
+          <button id="mgtDownload" type="button" aria-describedby="mgtXmlStatus" disabled>Download XML uit Configcache</button>
           <p id="mgtXmlStatus" class="console-message" role="status">Open Upload config vanuit GNS3 voor de XML-download.</p>
           <p id="mgtXmlVerification" class="cache-verification" hidden></p>
           <p id="mgtXmlCheck" class="progress-note" role="status" hidden></p>
-          <p id="mgtImportHelp" class="progress-note" hidden>Open <strong>Device → Setup → Operations</strong>. Importeer het bestand, laad het in de candidate en valideer de wijzigingen.</p>
+          <p id="mgtImportHelp" class="progress-note" hidden>Open <strong>Device → Setup → Operations</strong>. Importeer het bestand. Sla eventuele open wijzigingen op als snapshot vóór je de XML laadt in de candidate. Valideer de wijzigingen.</p>
         </div>
       </div>
     </section>
