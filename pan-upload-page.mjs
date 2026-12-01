@@ -1,8 +1,8 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261122-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261122-1';
-import { PAN_INPUT_MAX_BYTES, PAN_PAGER_PROMPT, identifyPAN, panPrompt, panosTrain, preparePAN, preparePANConsole, stagePAN } from './pan-upload-core.mjs?v=20261126-4';
-import { PA440_101_TRAIN, preparePa440101 } from './pan-pa440-101.mjs?v=20261128-1';
+import { PAN_INPUT_MAX_BYTES, PAN_PAGER_PROMPT, identifyPAN, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, stagePAN } from './pan-upload-core.mjs?v=20261201-pan-profile-1';
+import { PA440_101_TRAIN, preparePa440101 } from './pan-pa440-101.mjs?v=20261201-pan-profile-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
 import { showCacheVerification } from './cache-verification.mjs?v=20261128-audit-1';
@@ -13,6 +13,7 @@ const consoleOutput = $('console-output');
 const configInput = $('configInput');
 const configFile = $('configFile');
 const panos101Profile = $('panos101-profile');
+const blockCommit = $('block-commit');
 const params = new URLSearchParams(location.search);
 const target = params.get('device');
 const cacheRequested = params.get('source') === 'cache';
@@ -157,6 +158,7 @@ function render() {
   consoleInput.disabled = !manual || transcript.more;
   $('console-enter').disabled = consoleInput.disabled;
   $('console-interrupt').disabled = !manual;
+  blockCommit.disabled = !manual;
   $('console-more').hidden = !manual || !transcript.more || transcript.mode === 'upload';
   $('checkDevice').hidden = cachedSource !== null;
   $('checkDevice').disabled = !canCheck;
@@ -208,7 +210,7 @@ function showPromptHint() {
   } else if (rackPanel?.hostnameState(panPrompt(transcript.prompt)?.hostname) === 'other') {
     consoleMessage('De console toont een ander racktoestel. Controleer de kabel en druk opnieuw op Enter.');
   } else if (panPrompt(transcript.prompt)?.mode === 'configuration') {
-    consoleMessage('Je staat in de configuratiemodus. Beoordeel de candidate vóór je zelf commit. Gebruik exit om terug te keren voor een nieuwe toestelcontrole.');
+    consoleMessage('Je staat in de configuratiemodus. Bekijk of valideer de candidate. Gebruik exit voor een nieuwe toestelcontrole.');
   } else if (transcript.prompt && cachedSource && prepared) {
     consoleMessage('De operationele prompt is klaar. De identiteit en candidate worden bij de upload gecontroleerd.');
   } else if (transcript.prompt) consoleMessage(checkedDevice
@@ -264,6 +266,7 @@ $('console-connect').onclick = async event => {
     return;
   }
 
+  blockCommit.checked = true;
   const baudRate = Number($('baud').value);
   consoleState = 'choosing';
   consoleMessage('Kies de USB-consolepoort van je fysieke firewall.');
@@ -325,6 +328,18 @@ async function writeManual(value, input = '', password = false) {
 function submitManual() {
   if (consoleInput.disabled) return;
   const input = consoleInput.value;
+  if (blockCommit.checked && !transcript.login && consoleInput.type !== 'password') {
+    if (isPANCommitCommand(input)) {
+      consoleInput.value = '';
+      consoleMessage('Commit geblokkeerd. Schakel Commit blokkeren uit om handmatig te committen.');
+      consoleInput.focus();
+      return;
+    }
+    if (/[\x00-\x08\x0a-\x1f\x7f-\x9f]/.test(input)) {
+      consoleMessage('Verwijder de stuurtekens uit de console-invoer.');
+      return;
+    }
+  }
   void writeManual(input + '\r', input, consoleInput.type === 'password');
 }
 
@@ -492,7 +507,7 @@ $('upload').onclick = event => {
         }
       });
       if (leaving) return;
-      status(`${result.count} van ${commands.length} opdrachten in de candidate bevestigd. Controleer de wijzigingen en voer waar nodig zelf een commit uit.`,
+      status(`${result.count} van ${commands.length} opdrachten in de candidate bevestigd. Bekijk en valideer de wijzigingen.`,
         'done', 'Candidate bijgewerkt');
     } catch (error) {
       if (leaving) return;
@@ -526,8 +541,8 @@ async function applyCacheSource(data) {
       throw Error('Ongeldige bronmetadata');
     }
     const commands = preparePAN(data.config);
-    const profileEligible = Boolean(panos101Profile) && target === 'FW-NY' && train === '11.2';
-    const translated = profileEligible ? await preparePa440101(commands) : null;
+    const profileEligible = Boolean(panos101Profile) && train === '11.2';
+    const translated = profileEligible ? await preparePa440101(commands, target) : null;
     if (leaving || sourceRevision) return;
     const dateFormat = new Intl.DateTimeFormat('nl-BE', {dateStyle:'medium', timeStyle:'short', timeZone:'Europe/Brussels'});
     const label = `Configcache van ${dateFormat.format(captured)} · PAN-OS ${data.panosVersion}` +

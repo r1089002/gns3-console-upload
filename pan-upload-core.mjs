@@ -193,6 +193,12 @@ export function panosTrain(version) {
   return /^(\d{1,3}\.\d{1,3})(?:\.\d+(?:-[a-z0-9]+)*)?$/i.exec(version)?.[1] ?? null;
 }
 
+export function isPANCommitCommand(input) {
+  const [verb, argument] = input.replaceAll('?', '').trim().toLowerCase().split(/[\s;|]+/, 2);
+  const command = verb && 'run'.startsWith(verb) ? argument : verb;
+  return Boolean(command) && ('commit'.startsWith(command) || command === 'commit-all');
+}
+
 export async function stagePAN(commands, exchange, {
   expectedDevice, requiredTrain, requiredModel, signal, onProgress = () => {},
 } = {}) {

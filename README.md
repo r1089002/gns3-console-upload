@@ -60,9 +60,11 @@ Bij **FW-NY** en **FW-BRU** staan de Configcache-datum en het doelprofiel boven 
 
 Verbind de USB-console en meld je aan tot je de `>`-prompt ziet. Bij toestelcontrole en upload schakelt de pagina de CLI-paginering uit en stelt ze de terminalhoogte en -breedte in op 500. De pagina controleert het fysieke toestel en de candidate voordat ze de configuratiecommando’s verstuurt.
 
-Voor de gecontroleerde FW-NY-cache kiest de pagina automatisch **PA-440 met PAN-OS 10.1**. Zet het vinkje uit om de bronregels te bekijken. Als de vertaalde regels na een cachewijziging afwijken van de gecontroleerde set, vraagt het 10.1-profiel om een nieuwe beoordeling. De upload controleert of het toestel bij het geselecteerde profiel past.
+Voor de beoordeelde cachekopieën van **FW-NY** en **FW-BRU** kiest de pagina automatisch **PA-440 met PAN-OS 10.1**. Bij FW-BRU komen de interfaces vóór de opdrachten die ernaar verwijzen. Zet het vinkje voor de vertaling uit om de bronregels voor 11.2 te bekijken. Een gewijzigde verzendlijst vraagt een nieuwe beoordeling voor 10.1. Bij een upload controleert de pagina het model, de PAN-OS-reeks en de candidate.
 
-De overdracht stopt bij een fout en de status vermeldt de betrokken stap bij ontbrekende seriële uitvoer. Beoordeel de wijzigingen in de PAN-OS-candidate en voer de commit zelf uit. Het XML-bestand van de virtuele firewall blijft beschikbaar via Configcache.
+**Commit blokkeren** staat standaard aan bij elke Palo Alto-toestelkeuze en elke nieuwe USB-verbinding. De optie houdt handmatige `commit`-opdrachten tegen in de console van de uploader. Je kunt de candidate blijven bekijken en valideren. Zet de optie bewust uit als je via die console zelf wilt committen.
+
+De overdracht stopt bij een fout en de status vermeldt de betrokken stap bij ontbrekende seriële uitvoer. Het XML-bestand van de virtuele firewall blijft beschikbaar via Configcache.
 
 ## Voortgang
 

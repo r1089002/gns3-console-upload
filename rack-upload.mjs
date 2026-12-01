@@ -171,7 +171,7 @@ function select(entry, allowPrevious = false) {
 
   const url = new URL(entry.kind === 'panos' ? './palo-upload.html' : './upload.html', location.href);
   url.searchParams.set('rack', '1');
-  url.searchParams.set('v', '20261130-rack-launch-1');
+  url.searchParams.set('v', entry.kind === 'panos' ? '20261201-pan-profile-1' : '20261130-rack-launch-1');
   if (token.test(launch)) url.searchParams.set('launch', launch);
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');

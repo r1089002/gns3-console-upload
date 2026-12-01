@@ -8,7 +8,7 @@
   <title>Upload Palo Alto config · Project 2026</title>
   <link rel="stylesheet" href="style.css?v=20261130-core-upload-1">
   <link rel="stylesheet" href="pan-upload.css?v=20261128-layout-1">
-  <script type="module" src="pan-upload-page.mjs?v=20261130-core-upload-1"></script>
+  <script type="module" src="pan-upload-page.mjs?v=20261201-pan-profile-1"></script>
 </head>
 <body>
 <main class="upload-app" id="app" data-phase="waiting">
@@ -19,7 +19,7 @@
 
   <section class="page-heading">
     <h1>Upload je Palo Alto-configuratie.</h1>
-    <p class="intro">Zet voorbereide PAN-OS <code>set</code>-opdrachten via USB-console in de candidate-configuratie. Controleer daarna de wijzigingen en voer de commit zelf uit.</p>
+    <p class="intro">Zet voorbereide PAN-OS <code>set</code>-opdrachten via USB-console in de candidate-configuratie.</p>
   </section>
 
   <ol class="stepper" aria-label="Voortgang">
@@ -102,6 +102,7 @@
       <div class="console-shortcuts">
         <button id="console-more" class="secondary" type="button" hidden>Volgende pagina (spatie)</button>
         <button id="console-interrupt" class="secondary" type="button" aria-label="Opdracht onderbreken (Ctrl+C)" disabled>Ctrl+C</button>
+        <label class="save-option"><input id="block-commit" type="checkbox" autocomplete="off" checked> Commit blokkeren</label>
       </div>
       <p id="console-message" class="console-message" role="status">Sluit de USB-consolekabel aan, sluit PuTTY en klik op Verbinden.</p>
     </section>
