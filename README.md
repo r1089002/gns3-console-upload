@@ -50,13 +50,15 @@ De uploader laat de twee zelfstandige exportmarkeringen `boot-start-marker` en `
 
 ## SNMP-profiel voor Zabbix
 
-Bij een Cisco-bron met de Zabbix-view, groep en beheer-ACL kun je **SNMP profiel** aanvinken. Vul de authenticatie- en encryptiesleutel van deze Zabbix-host in en controleer de regels onder **SNMP-regels bekijken**. De ingevulde sleutels zijn leesbaar in de invoervelden en het voorbeeld. De uploader gebruikt ze lokaal voor de seriële overdracht.
+Bij een Cisco-bron met de Zabbix-view, groep en beheer-ACL staat **SNMP profiel** standaard aan. Vanuit 24Fa stelt de uploader de twee sleutels klaar voor ingelogde gebruikers met toegang tot de gekozen toestelconsole. De sleutels zijn leesbaar in de invoervelden en onder **SNMP-regels bekijken**. Haal het vinkje weg als je zonder dit profiel wilt uploaden. Klik op **Upload naar router** of **Upload naar switch** om de overdracht te starten.
 
 De uploader controleert eerst de SNMPv3-gebruiker op het fysieke toestel. Hij behoudt een passend account of maakt de ontbrekende gebruiker na de gewone configuratie aan. Het fysieke toestel behoudt zijn eigen Engine ID. De gebruiker wordt vóór eventuele opslag opnieuw via de console gecontroleerd. Controleer de werkelijke uitlezing daarna in Zabbix.
 
 Bij een gewone upload met het **C8200L-profiel** en **SNMP profiel** aangevinkt, probeert de uploader een uitgeschakelde SNMP-agent automatisch af te handelen zodra de basisconfiguratie bevestigd is. Hij controleert de actieve view, groep en ACL en verifieert de gebruiker vóór een eventuele opslagopdracht.
 
-Bij het **C8200L-profiel** verschijnt **SNMP afronden** zodra het SNMP-profiel is aangevinkt. De knop is beschikbaar met de gewone IOS-prompt van het gekozen toestel en de twee ingevulde sleutels. Gebruik de knop bijvoorbeeld nadat de basisconfiguratie door IOS is aanvaard en de agent uit blijft. De actie vergelijkt de actieve SNMP-view, groep en ACL met de bron. Als IOS de agent als uitgeschakeld meldt, activeert de actie tijdelijk de lokale SNMP-manager om een bestaande gebruiker te kunnen zien. Daarna behoudt ze een passend account of maakt ze de ontbrekende gebruiker aan. De tijdelijke instelling wordt verwijderd vóór de eindcontrole. De actie werkt in de running-config. Bewaren voor een herstart is een aparte handeling.
+Als het **C8200L-profiel** de basisconfiguratie heeft toegepast en de SNMP-controle daarna kan worden hervat, verandert de uploadknop in **SNMP opnieuw proberen**. Met de juiste IOS-prompt en ingevulde sleutels hervat deze actie alleen de SNMP-controle in de running-config.
+
+De fysieke Cisco-console toont de volledige verstuurde opdrachten, ook wanneer IOS de echo afkort. Wachtwoorden die je als antwoord op een aanmeldprompt typt, blijven verborgen.
 
 ## Palo Alto via USB-console
 

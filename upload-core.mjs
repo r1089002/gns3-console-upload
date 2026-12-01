@@ -21,7 +21,7 @@ const SNMP_ACL='ip access-list standard SNMP_ZABBIX';
 const SNMP_GROUP_LINE=`snmp-server group ${SNMP_GROUP} v3 priv read ${SNMP_GROUP} access SNMP_ZABBIX`;
 const SNMP_LOOKUP='show snmp user '+SNMP_USER;
 const SNMP_PROFILE_SHOW='show running-config | include ^snmp-server (view|group|manager)';
-const SNMP_ACL_SHOW='show running-config | section ^'+SNMP_ACL+'$';
+const SNMP_ACL_SHOW='show run | section ^'+SNMP_ACL+'$';
 const SNMP_MANAGER='snmp-server manager';
 const SNMP_MANAGER_SHOW='show running-config | include ^'+SNMP_MANAGER+'$';
 const SNMP_ENGINE=/^(?:no[ \t]+)?snmp-server[ \t]+engineid[ \t]+local(?:[ \t]|$)/i;
@@ -133,7 +133,7 @@ async function confirmSNMPBase(exchange,prompt,description){
   throw Error(profileError);
  }
  const aclError='De actieve SNMP_ZABBIX-ACL wijkt af van het gekozen profiel.';
- const acl=await readIOSLines(exchange,prompt,SNMP_ACL_SHOW,aclError,{pagedRead:true});
+ const acl=await readIOSLines(exchange,prompt,SNMP_ACL_SHOW,'De uitlezing van de actieve SNMP_ZABBIX-ACL kon niet worden bevestigd.',{pagedRead:true});
  if(normalizeSNMPLine(acl.shift()??'')!==SNMP_ACL||
     JSON.stringify(comparableSNMPACL(acl.filter(line=>line!=='!')))!==
     JSON.stringify(comparableSNMPACL(description.lines.slice(3,-1)))){

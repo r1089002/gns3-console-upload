@@ -27,7 +27,7 @@ export class SerialSession {
  guard(){if(this.reason)throw this.reason;if(this.closing)throw Error('De consoleverbinding is gesloten.');}
  stop(reason=Error('Afgebroken.')){if(!this.reason)this.reason=reason;this.controller.abort(this.reason);this.beginClose();}
  notify(callback,value){
-  // UI callbacks report data and disconnects without taking ownership of the port.
+  // UI callbacks report serial events without taking ownership of the port.
   if(!callback)return;
   try{Promise.resolve(callback(value)).catch(()=>{});}catch{}
  }
@@ -127,20 +127,22 @@ export class SerialSession {
    throw error;
   }
  }
- async sendInput(value){
+ async sendInput(value,{onWritten}={}){
   this.guardOperation();
   const bytes=typeof value==='string'?new TextEncoder().encode(value):value;
   if(!ArrayBuffer.isView(bytes)&&!(bytes instanceof ArrayBuffer))throw new TypeError('Ongeldige console-invoer.');
   this.busy=true;
-  try{await this.write(bytes,now()+this.operationMs);}
-  finally{this.busy=false;}
+  try{
+   await this.write(bytes,now()+this.operationMs);
+   this.notify(onWritten);
+  }finally{this.busy=false;}
  }
- async exchange(command,{acceptAdditionalPrompt,timeoutMs}={}){
+ async exchange(command,{acceptAdditionalPrompt,timeoutMs,onWritten}={}){
   const value=command==='\r'?command:command.replace(/\n/g,'\r')+'\r';
   return this.exchangeInput(value,response => /(?:^|\n)[\w.-]+(?:\([^\n]*\))?[#>]\s*$/.test(response.replace(/\r/g,'\n')) ||
-   acceptAdditionalPrompt?.(response),{timeoutMs});
+   acceptAdditionalPrompt?.(response),{timeoutMs,onWritten});
  }
- async exchangeInput(value,acceptResponse,{timeoutMs=this.operationMs}={}){
+ async exchangeInput(value,acceptResponse,{timeoutMs=this.operationMs,onWritten}={}){
   this.guardOperation();
   const deadline=now()+timeoutMs;
   const bytes=new TextEncoder().encode(value);
@@ -148,6 +150,7 @@ export class SerialSession {
   this.response='';
   try{
    await this.write(bytes,deadline);
+   this.notify(onWritten);
    let stable=null;
    while(true){
     this.guard();

@@ -2,6 +2,7 @@ const host = '[A-Za-z0-9_.-]{1,64}';
 const prompt = new RegExp('^(' + host + ')(?:\\([A-Za-z0-9/-]{1,35}\\))?[>#]$');
 const execPrompt = new RegExp('^' + host + '#$');
 const safeEcho = new RegExp('^(' + host + ')(?:\\([A-Za-z0-9/-]{1,35}\\))?#\\s*(?:configure terminal|end|no ip routing|write memory|copy running-config startup-config)$', 'i');
+const commandEcho = new RegExp('^' + host + '(?:\\([A-Za-z0-9/-]{1,35}\\))?[>#]\\s*(.*)$');
 const secretWords = /\b(?:password|secret|community|key-string|pre-shared-key|authentication-key|privacy-key)\b/i;
 const snmpUserEcho = /(?:^|#\s*)(?:no\s+)?snmp-server\s+user\b/i;
 const passwordPrompt = /^(?:(?:old|new|confirm|re-enter)\s+)?password:\s*$/i;
@@ -101,6 +102,7 @@ export class ConsoleTranscript {
     this.uploadHosts = new Set();
     this.sensitiveInput = '';
     this.protectUploadOutput = false;
+    this.commandEchoLines = [];
   }
 
   get ready() {
@@ -109,12 +111,15 @@ export class ConsoleTranscript {
 
   get text() {
     const tail = this.visibleLine(this.currentLine(), true);
-    return (tail ? [...this.history, tail] : this.history).join('\n');
+    const lines = this.history.map(entry => typeof entry === 'string' ? entry : entry.text).filter(Boolean);
+    if (tail) lines.push(tail);
+    return lines.join('\n');
   }
 
   beginInput(value = '', { password = this.password } = {}) {
     this.finishLine();
     this.protectUploadOutput = false;
+    this.commandEchoLines = [];
     this.mode = password || secretWords.test(value) ? 'secret' : 'manual';
     this.sensitiveInput = password ? value.trim() : '';
     this.prompt = '';
@@ -127,6 +132,7 @@ export class ConsoleTranscript {
     this.uploadHosts = new Set([prompt.exec(this.prompt)?.[1], hostname].filter(Boolean));
     this.finishLine();
     this.protectUploadOutput = false;
+    this.commandEchoLines = [];
     this.mode = 'upload';
     this.sensitiveInput = '';
     this.prompt = '';
@@ -140,15 +146,22 @@ export class ConsoleTranscript {
     this.finishLine();
   }
 
-  protectSNMPUpload() {
+  prepareCommand(command, { sensitive = false } = {}) {
     this.finishLine();
-    this.protectUploadOutput = true;
+    this.protectUploadOutput = sensitive;
+    this.commandEchoLines = this.showSensitive ? command.split('\n').map(line => line.trim()).filter(Boolean) : [];
+    if (!this.commandEchoLines.length) return;
+
+    // Reserve the position before the reply, even if it arrives during the write.
+    const entry = { text: '' };
+    this.rememberLine(entry);
+    return () => { entry.text = '> ' + command; };
   }
 
   recordSNMPVerification({username, created}) {
     this.finishLine();
     this.rememberLine(created
-      ? `[SNMPv3] snmp-server user ${username} uitgevoerd en bevestigd. Sleutels afgeschermd.`
+      ? `[SNMPv3] snmp-server user ${username} uitgevoerd en bevestigd.`
       : `[SNMPv3] Bestaande gebruiker ${username} door IOS bevestigd.`);
   }
 
@@ -183,6 +196,12 @@ export class ConsoleTranscript {
   }
 
   visibleLine(line, partial = false) {
+    if (this.sensitiveInput && (line === this.sensitiveInput ||
+        (partial && this.sensitiveInput.startsWith(line)))) return '';
+    const echoed = (commandEcho.exec(line)?.[1] ?? line).trim();
+    if (echoed && this.commandEchoLines.some(command => command === echoed ||
+        (echoed.startsWith('$') ? command.endsWith(echoed.slice(1)) :
+         partial && command.startsWith(echoed)))) return '';
     if (snmpUserEcho.test(line)) return '[SNMPv3-gebruikersregel afgeschermd]';
     if (this.protectUploadOutput) return uploadLine(line, this.uploadHosts);
     if (this.showSensitive) {
@@ -190,7 +209,6 @@ export class ConsoleTranscript {
       return this.truncated ? output + ' [Console-uitvoer ingekort]' : output;
     }
     if (this.truncated) return this.mode === 'manual' ? '[Console-uitvoer ingekort]' : '';
-    if (line === this.sensitiveInput) return '';
     if (passwordPrompt.test(line)) return 'Password:';
     if (this.mode === 'upload') return uploadLine(line, this.uploadHosts);
     if (this.mode === 'secret') return prompt.test(line) ? line : '';

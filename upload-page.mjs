@@ -1,7 +1,7 @@
 import {SERIAL_WRITES_ENABLED,SOURCE_ORIGINS} from './upload-settings.mjs?v=20261028-3';
-import {describeSNMP,iosIPv4CefRunning,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261201-snmp-auto-1';
-import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261126-1';
-import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage,iosOutputPage} from './upload-terminal.mjs?v=20261130-snmp-log-1';
+import {describeSNMP,iosIPv4CefRunning,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261201-cisco-upload-1';
+import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261201-cisco-upload-1';
+import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage,iosOutputPage} from './upload-terminal.mjs?v=20261201-cisco-upload-1';
 import {hasNamedNtpAcl,identifyCatalyst2960,isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261130-c2960-legacy-1';
 import {prepareC8200L} from './ios-c8200l.mjs?v=20261126-2';
 import {isCatalyst3750X48P,isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261130-access-ranges-1';
@@ -20,7 +20,6 @@ const snmpFilter=$('snmp-profile');
 const snmpDetails=$('snmp-details');
 const snmpAuth=$('snmp-auth');
 const snmpPriv=$('snmp-priv');
-const finishSNMP=$('finish-snmp');
 let snmpDescription=null;
 let snmpRecoveryPending=false;
 let snmpFill='',snmpGeneration=0;
@@ -60,9 +59,12 @@ let rackPanel = null;
 let rackPromptRequested = false;
 const serialAvailable=()=>!!navigator.serial&&isSecureContext;
 function status(value){$('status').textContent=value;}
+function deviceLabel(name) {
+ return routerName.test(name.trim()) ? 'router' : /^(?:S|SW)-/i.test(name) ? 'switch' : 'toestel';
+}
 function setSourceName(name) {
  $('name').textContent = name;
- const device = routerName.test(name.trim()) ? 'router' : /^(?:S|SW)-/i.test(name) ? 'switch' : 'toestel';
+ const device = deviceLabel(name);
  const destination = device === 'toestel' ? 'fysiek toestel' : 'fysieke ' + device;
  $('send-label').textContent = 'Upload naar ' + device;
  $('upload-destination').textContent = 'Upload naar ' + destination;
@@ -81,13 +83,16 @@ function updateSend(){
  const promptReady=rackPromptReady();
  const canSend=SERIAL_WRITES_ENABLED&&serialAvailable()&&source&&uploadPlan&&!busy&&!cleanupPending&&
   !writingManually&&!helpLinePending&&consoleState==='open'&&transcript.ready&&!enteringPassword&&promptReady;
- $('send').disabled=!canSend||snmpRecoveryPending||(isRack4Source()&&uploadPlan.rack4Member===undefined)||
-  (snmpFilter.checked&&!snmpReady);
- finishSNMP.hidden=!(uploadPlan?.c8200lChanges&&snmpFilter.checked);
- finishSNMP.disabled=finishSNMP.hidden||!canSend||!snmpReady||transcript.prompt!==source?.hostname+'#';
- saveFilter.disabled=busy||cleanupPending;
+ const send = $('send');
+ $('send-label').textContent = snmpRecoveryPending ? 'SNMP opnieuw proberen' : 'Upload naar ' + deviceLabel($('name').textContent);
+ const canRetrySNMP = uploadPlan?.c8200lChanges && snmpFilter.checked && snmpReady &&
+  transcript.prompt === source?.hostname + '#';
+ send.disabled = !canSend || (snmpRecoveryPending ? !canRetrySNMP :
+  (isRack4Source() && uploadPlan.rack4Member === undefined) || (snmpFilter.checked && !snmpReady));
+ saveFilter.disabled=busy||cleanupPending||snmpRecoveryPending;
  routingFilter.disabled=busy||cleanupPending;
- catalystFilter.disabled=c8200lFilter.disabled=rack4Filter.disabled=busy||cleanupPending;
+ catalystFilter.disabled=rack4Filter.disabled=busy||cleanupPending;
+ c8200lFilter.disabled=busy||cleanupPending||snmpRecoveryPending;
  rack4Member.disabled=rack4Filter.disabled||!rack4Filter.checked||!isRack4Source();
  snmpFilter.disabled=!snmpDescription||busy||cleanupPending;
  snmpAuth.disabled=snmpPriv.disabled=snmpFilter.disabled||!snmpFilter.checked||snmpFill==='loading';
@@ -280,9 +285,10 @@ function renderUploadConfig(options){
   routerNote.textContent+=' Actieve bronpoorten krijgen no shutdown. Controleer de verzendlijst voor de upload.';
  }
  const filtered=plan.excludedSaveCommands.length;
- const included=saveFilter.checked?0:plan.saveCommands.length;
- const config=saveFilter.checked?plan.config:plan.configWithSaves;
- const commands=saveFilter.checked?plan.commands:plan.commandsWithSaves;
+ const runningOnly=saveFilter.checked||snmpRecoveryPending;
+ const included=runningOnly?0:plan.saveCommands.length;
+ const config=runningOnly?plan.config:plan.configWithSaves;
+ const commands=runningOnly?plan.commands:plan.commandsWithSaves;
  const changes=plan.catalystChanges;
  const vlanNote=changes?.vlanDeclarations
   ? ` ${changes.vlanDeclarations} ontbrekende VLAN-definities aangevuld. IOS kan die meteen bewaren in vlan.dat.` : '';
@@ -305,7 +311,7 @@ function renderUploadConfig(options){
   :filtered
    ?`${filtered} ${filtered===1?'opslagopdracht uit de config gefilterd.':'opslagopdrachten uit de config gefilterd.'}`
    :'Geen opslagopdrachten gevonden in deze running-config.';
- $('save-upload-note').textContent=saveFilter.checked&&plan.excludedStorageSettings
+ $('save-upload-note').textContent=runningOnly&&plan.excludedStorageSettings
   ?`${saveNote} service compress-config wordt overgeslagen.` :saveNote;
  $('destination-save-title').textContent=included?'Ook opslaan voor herstart':'Alleen de running-config';
  $('destination-save-note').textContent=included
@@ -339,7 +345,9 @@ window.addEventListener('message',e=>{
 
 function applySource(data, {source:sourceType, capturedAt, verification}) {
   clearSNMPCredentials();
+  snmpRecoveryPending = false;
   source = data;
+  snmpFilter.checked = true;
   const saved = sourceType === 'saved-cache';
   if (saved) {
    $('fetch-label').textContent = 'Opgeslagen config ophalen';
@@ -382,6 +390,7 @@ function applySource(data, {source:sourceType, capturedAt, verification}) {
    : isRack4Source() ? 'De uploader controleert de 48 fysieke poorten vóór de eerste configuratieopdracht.'
    : 'De configuratie wordt pas verstuurd nadat jij de upload start.';
   updateSend();
+  if (snmpFilter.checked) void fillSNMPCredentials();
 }
 
 function receiveRackSource({snapshot, error}) {
@@ -527,14 +536,25 @@ async function withManualConsole(action) {
  }
 }
 
+function recordIOSWrite(command, options) {
+ const record = transcript.prepareCommand(command, options);
+ if (!record) return;
+ return () => {
+  record();
+  renderConsole();
+ };
+}
+
 function writeManual(value, input = '', password = false) {
  return withManualConsole(owned => {
   if (rackPanel && value.endsWith('\r')) rackPromptRequested = true;
+  const isCommand = !password && Boolean(transcript.prompt);
   transcript.beginInput(input, {password});
+  const onWritten = isCommand && recordIOSWrite(input);
   consoleInput.value = '';
   resetHistoryNavigation();
   renderConsole();
-  return owned.sendInput(value);
+  return owned.sendInput(value, {onWritten});
  });
 }
 
@@ -740,7 +760,7 @@ async function verifyC8200L(exchange) {
  }
 }
 
-async function readIOSPages(session, command, signal) {
+async function readIOSPages(session, command, signal, onWritten) {
  const deadline = performance.now() + session.operationMs;
  const pageOrPrompt = response => {
   const {lines, more} = iosOutputPage(response);
@@ -752,7 +772,7 @@ async function readIOSPages(session, command, signal) {
   if (signal.aborted) throw Error('Upload gestopt.');
   const timeoutMs = deadline - performance.now();
   if (timeoutMs <= 0) throw Error('De uitvoer van de IOS-controle bleef onvolledig.');
-  const reply = await session.exchangeInput(input, pageOrPrompt, {timeoutMs});
+  const reply = await session.exchangeInput(input, pageOrPrompt, {timeoutMs, onWritten: input !== ' ' ? onWritten : undefined});
   const {lines, more} = iosOutputPage(reply);
   pages.push(lines.join('\n'));
   if (!more) return pages.join('\n');
@@ -812,10 +832,11 @@ async function uploadToIOS(event, snmpOnly) {
   const exchange = async (command, options) => {
    if(signal.aborted) throw Error('Upload gestopt.');
    if (command === 'configure terminal') configurationStarted = true;
-   if (options?.sensitive) transcript.protectSNMPUpload();
+   const onWritten = recordIOSWrite(command, {sensitive: options?.sensitive});
    const reply = options?.pagedRead
-    ? await readIOSPages(owned, command, signal)
+    ? await readIOSPages(owned, command, signal, onWritten)
     : await owned.exchange(command, {
+      onWritten,
       acceptAdditionalPrompt: reply => Boolean(iosReplyPrompt(reply)) || options?.acceptAdditionalPrompt?.(reply)
      });
    if (verifyPrompt && !configurationStarted) {
@@ -870,7 +891,7 @@ async function uploadToIOS(event, snmpOnly) {
   const result = await sendIOS(plan, exchange, {
    signal, includeSaveCommands, snmpProfile, snmpOnly,
    onSNMPRecovery() {
-    phase('uploading', 'SNMP afronden');
+    phase('uploading', 'SNMPv3 controleren');
     status('SNMPv3 wordt afgerond. De uploader controleert het bestaande profiel en de gebruiker.');
    },
    onSNMPVerified(entry) {
@@ -904,7 +925,7 @@ async function uploadToIOS(event, snmpOnly) {
    + ' ' + confirmed + ' consoleopdrachten bevestigd.';
   if (canResume) {
    snmpRecoveryPending = true;
-   message += ' Controleer de melding en gebruik SNMP afronden om dit onderdeel te hervatten.';
+   message += ' Controleer de melding en kies SNMP opnieuw proberen om dit onderdeel te hervatten.';
   } else if (configurationStarted) {
    message += ' Controleer de huidige toestand op de fysieke console.';
    if (snmpOnly) snmpRecoveryPending = true;
@@ -930,8 +951,7 @@ async function uploadToIOS(event, snmpOnly) {
  }
 }
 
-$('send').onclick = event => uploadToIOS(event, false);
-finishSNMP.onclick = event => uploadToIOS(event, true);
+$('send').onclick = event => uploadToIOS(event, snmpRecoveryPending);
 
 $('stop').onclick = event => {
  if (!event.isTrusted || !busy || !session) return;
