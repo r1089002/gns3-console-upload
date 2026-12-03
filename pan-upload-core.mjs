@@ -143,7 +143,8 @@ export async function preparePANConsole(exchange, promptText, {signal} = {}) {
   if (prompt?.mode !== 'operational') {
     throw panError('PAN_PROMPT', 'Open de operationele PAN-OS-prompt (>) en probeer opnieuw.');
   }
-  for (const command of ['set cli pager off', 'set cli terminal height 500', 'set cli terminal width 500']) {
+  for (const command of ['set cli op-command-xml-output off', 'set cli pager off',
+    'set cli terminal height 500', 'set cli terminal width 500']) {
     const response = await readCommand(exchange, command, signal, 'de terminalvoorbereiding');
     // A terminal preference can return directly to the prompt without a command echo.
     if (response.prompt?.text !== prompt.text) {
@@ -346,7 +347,10 @@ async function replaceCandidateFromRunning(exchange, prompt, signal, cleanup) {
   for (const command of cleanup) {
     const reply = await readPANAtPrompt(exchange, command, prompt, signal,
       'het verwijderen van de bestaande projectconfiguratie', {scripting:true});
-    if (reply?.length !== 0) throw panError('PAN_CANDIDATE', 'De firewall weigerde een opdracht voor het wissen van de kandidaat. Bekijk de console.');
+    const alreadyAbsent = reply?.length === 1 && /^Object doesn't exist\.?$/i.test(reply[0]);
+    if (reply?.length !== 0 && !alreadyAbsent) {
+      throw panError('PAN_CANDIDATE', `De firewall weigerde “${command}”. Bekijk de console.`);
+    }
   }
 }
 
