@@ -79,7 +79,7 @@ class PANTranscript extends ConsoleTranscript {
     const promptEnd = line.search(/[>#]/);
     const echo = promptEnd > 0 && panPrompt(line.slice(0, promptEnd + 1))
       ? line.slice(promptEnd + 1).trimStart() : line;
-    if (this.commandEchoLines.some(command => command.startsWith(echo))) return '';
+    if (echo && this.commandEchoLines.some(command => command.startsWith(echo))) return '';
     return line;
   }
 }
