@@ -1,4 +1,4 @@
-import {panosTrain, preparePAN} from './pan-upload-core.mjs';
+import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261203-pa440-usb-1';
 
 export const PA440_101_TRAIN = '10.1';
 
@@ -32,6 +32,7 @@ const redistributionProfile = /^set network virtual-router [\w.-]+ protocol redi
 const lldpAddress = /^set network profiles lldp-profile [\w.-]+ option-tlvs management-address iplist [\w.-]+ /;
 const lldpAssignment = /^set network interface ethernet \S+ layer3 lldp /;
 const ikeIdType = /^(set network ike gateway [\w.-]+ (?:local|peer)-id) type ipaddr$/;
+const ikeGateway = /^set network ike gateway ([\w.-]+) (.+)$/;
 
 function filterPAN10Defaults(commands) {
   return commands.filter(command => !vmMacSetting.test(command) && !explicitTunnelMode.test(command));
@@ -138,6 +139,31 @@ function validatedCommands(commands) {
   return null;
 }
 
+function missingVpnGateway(commands) {
+  const entries = (commands ?? []).map(command => ikeGateway.exec(command)).filter(Boolean);
+  const names = new Set(entries.map(match => match[1]));
+  if (names.size !== 1 || entries.some(match => match[2].startsWith('authentication '))) return undefined;
+  return entries[0][1];
+}
+
+export function preparePANProfileCommands({commands, vpnGateway}, key) {
+  if (!vpnGateway) return commands;
+  const prefix = `set network ike gateway ${vpnGateway} `;
+  const position = commands.findLastIndex(command => command.startsWith(prefix));
+  const keyError = message => Object.assign(Error(message), {code:'PAN_IKE_KEY'});
+  const invalid = () => keyError('De VPN-sleutel kan niet via deze CLI worden ingevoerd. Gebruik XML via MGT.');
+  if (typeof key !== 'string' || !key.trim()) throw keyError(`Vul eerst de VPN-sleutel voor ${vpnGateway} in.`);
+  if (position < 0 || !/^[\w.-]+$/.test(vpnGateway) || key.length > 255 || /[^\x20-\x7e]/.test(key)) throw invalid();
+  const quoted = key.replace(/["\\]/g, '\\$&');
+  let command;
+  try {
+    [command] = preparePAN(`${prefix}authentication pre-shared-key key "${quoted}"`);
+  } catch {
+    throw invalid();
+  }
+  return commands.toSpliced(position + 1, 0, command);
+}
+
 export async function preparePANUploadProfiles(commands, deviceName, sourceTrain) {
   const train = panosTrain(sourceTrain);
   const currentHash = currentSourceHashes.get(deviceName);
@@ -150,8 +176,9 @@ export async function preparePANUploadProfiles(commands, deviceName, sourceTrain
   }
   // Both school trains use legacy routing and the implicit IPsec tunnel mode.
   const translated = reviewed ? orderSchoolCommands(reviewed) : null;
+  const vpnGateway = missingVpnGateway(translated);
   const physicalNote = (current ? '' : 'Oudere cachekopie met de toenmalige poortindeling. ') +
-    'Controleer de poort- en zonetoewijzing op de firewall. Stel de VPN-sleutel privé in vóór kandidaatvalidatie.';
+    'Controleer de poort- en zonetoewijzing op de firewall.';
 
   return [
     ...schoolProfiles.map(({id, train:targetTrain}) => ({
@@ -160,6 +187,7 @@ export async function preparePANUploadProfiles(commands, deviceName, sourceTrain
       train:targetTrain,
       models:[...schoolModels],
       commands:translated?.slice() ?? null,
+      vpnGateway,
       note:translated ? physicalNote : `Deze cachekopie heeft nog geen beoordeelde vertaling naar PAN-OS ${targetTrain}.`,
     })),
     {

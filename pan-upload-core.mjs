@@ -291,11 +291,14 @@ export async function stagePAN(commands, exchange, {
   }
 
   const diffCommand = 'show config diff';
-  const diff = await readCommand(exchange, diffCommand, signal, 'de kandidaatcontrole');
+  const diff = await readCommand(exchange, diffCommand, signal, 'de kandidaatcontrole', 60000);
   const candidate = commandBody(diff, diffCommand, prompt);
   if (diff.prompt?.text !== prompt.text || !candidate ||
       (candidate.length !== 0 && candidate.join('\n') !== 'No configuration changes.')) {
-    throw panError('PAN_CANDIDATE', 'Een lege PAN-OS-kandidaatconfiguratie kon niet worden bevestigd. Controleer de kandidaat in de console.');
+    const changed = diff.prompt?.text === prompt.text && candidate?.some(line => /^[+-]/.test(line));
+    throw panError('PAN_CANDIDATE', changed
+      ? 'Er staan al wijzigingen in de candidate. Bekijk ze in de console.'
+      : 'Een lege PAN-OS-kandidaatconfiguratie kon niet worden bevestigd. Controleer de kandidaat in de console.');
   }
 
   const configurationPrompt = `${prompt.text.slice(0, -1)}#`;

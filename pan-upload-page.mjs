@@ -1,8 +1,8 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_PAGER_PROMPT, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261201-pa440-xml-101';
-import { preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261201-panos-cache-xml-1';
+import { PAN_PAGER_PROMPT, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261203-pa440-usb-1';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261203-pa440-usb-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
 import { showCacheVerification } from './cache-verification.mjs?v=20261128-audit-1';
@@ -15,6 +15,7 @@ const blockCommit = $('block-commit');
 const uploadMethod = $('panosMethod');
 const targetVersion = $('panosTarget');
 const xmlFormat = $('mgtXmlFormat');
+const vpnKey = $('vpnKey');
 const params = new URLSearchParams(location.search);
 const target = params.get('device');
 const cacheRequested = params.get('source') === 'cache';
@@ -28,7 +29,6 @@ const states = {
 };
 const loginPrompt = /^(?:[\w.-]+\s+)?(?:login|username):$/i;
 const passwordPrompt = /^(?:enter\s+)?(?:(?:a\s+)?(?:old|new|current|confirm|re-enter)\s+)?password\s*:$/i;
-const secretWords = /\b(?:password|secret|phash|community|key-string|pre-shared-key|authentication-key|privacy-key|private-key)\b/i;
 
 class PANTranscript extends ConsoleTranscript {
   constructor() {
@@ -51,10 +51,13 @@ class PANTranscript extends ConsoleTranscript {
   }
 
   beginInput(value, options) {
-    const keepUploadMask = this.mode === 'upload' && value === '';
+    const continueUpload = this.mode === 'upload' && value === '';
+    const privateOutput = this.protectUploadOutput;
     super.beginInput(value, options);
-    if (keepUploadMask) this.mode = 'upload';
-    else if (secretWords.test(value)) this.mode = 'secret';
+    if (continueUpload) {
+      this.mode = 'upload';
+      this.protectUploadOutput = privateOutput;
+    } else if (!options?.password) this.mode = 'manual';
     this.login = false;
   }
 
@@ -66,18 +69,17 @@ class PANTranscript extends ConsoleTranscript {
   }
 
   visibleLine(line, partial = false) {
-    if (this.truncated) return this.mode === 'manual' ? '[Console-uitvoer ingekort]' : '';
+    if (this.truncated) return this.protectUploadOutput ? '' : '[Console-uitvoer ingekort]';
     if (!line || line === this.sensitiveInput) return '';
     const prompt = this.promptForLine(line)?.text;
-    if (this.mode === 'upload') return prompt || (/^(?:Entering configuration mode|\[edit\])$/.test(line) ? line : '');
+    if (this.mode === 'upload' && !prompt && panPrompt(line)) return '';
     if (passwordPrompt.test(line)) return 'Password:';
-    if (this.mode === 'secret') return prompt || '';
+    if (this.protectUploadOutput || this.mode === 'secret') return prompt || '';
     if (partial && !prompt && !loginPrompt.test(line) && !PAN_PAGER_PROMPT.test(line)) return '';
     const promptEnd = line.search(/[>#]/);
     const echo = promptEnd > 0 && panPrompt(line.slice(0, promptEnd + 1))
       ? line.slice(promptEnd + 1).trimStart() : line;
-    if (this.commandEchoLines.includes(echo)) return '';
-    if (secretWords.test(line)) return '[Gevoelige console-inhoud afgeschermd]';
+    if (this.commandEchoLines.some(command => command.startsWith(echo))) return '';
     return line;
   }
 }
@@ -159,6 +161,7 @@ function render() {
   const canCheck = canRead && prompt.mode === 'operational';
   const showMgt = mgtMode();
   const prepared = Boolean(selectedProfile()?.commands?.length);
+  const vpnGateway = selectedProfile()?.vpnGateway;
   $('app').dataset.portState = consoleState;
   $('console-state').textContent = states[consoleState];
   $('console-mode').textContent = operation && open ? operation.label : open ? 'Handmatige invoer' : 'Inactief';
@@ -180,6 +183,9 @@ function render() {
     : 'Fysieke firewall nog niet gecontroleerd.';
   $('target-control').hidden = !cachedSource;
   targetVersion.disabled = !cachedSource || operation !== null || leaving;
+  $('vpnKeyControl').hidden = !vpnGateway;
+  $('vpnKeyGateway').textContent = vpnGateway ?? '';
+  vpnKey.disabled = !vpnGateway || operation !== null || leaving;
   $('upload').disabled = !targetKnown || !canCheck || !prepared;
   $('stop').hidden = operation === null;
   $('stop').textContent = operation?.label === 'Toestel controleren' ? 'Controle stoppen' : 'Upload stoppen';
@@ -420,8 +426,8 @@ $('console-connect').onclick = async event => {
   }
 };
 
-function recordConsoleWrite(command) {
-  const record = transcript.prepareCommand(command);
+function recordConsoleWrite(command, options) {
+  const record = transcript.prepareCommand(command, options);
   if (!record) return;
   return () => {
     record();
@@ -499,6 +505,7 @@ consoleInput.onkeydown = event => {
 };
 
 targetVersion.onchange = () => {
+  vpnKey.value = '';
   if (!targetVersion.disabled && !leaving) showCachedProfile();
 };
 
@@ -514,7 +521,7 @@ async function runConsole(label, action) {
   try {
     const exchange = (command, options) => owned.exchange(command, {
       ...options,
-      onWritten: recordConsoleWrite(command),
+      onWritten: recordConsoleWrite(command, {sensitive:/^show config running(?:$| xpath )/.test(command)}),
     });
     await action(exchange, controller.signal, prompt);
   } finally {
@@ -659,8 +666,16 @@ $('upload').onclick = event => {
   if (!event.isTrusted || $('upload').disabled) return;
   const checkedBeforeUpload = checkedDevice;
   const profile = selectedProfile();
-  const commands = profile?.commands;
-  if (!commands?.length) return;
+  if (!profile?.commands?.length) return;
+  let commands;
+  try {
+    commands = preparePANProfileCommands(profile, vpnKey.value);
+  } catch (error) {
+    status(operationError(error), 'error', 'VPN-sleutel nodig');
+    vpnKey.focus();
+    return;
+  }
+  vpnKey.value = '';
   let confirmed = 0;
   progress(0, commands.length);
   status('Console voorbereiden en fysieke firewall controleren…', 'uploading', 'Upload actief');
@@ -800,6 +815,7 @@ window.addEventListener('pagehide', () => {
   clearReview();
   mgtProfile = null;
   mgtXml = null;
+  vpnKey.value = '';
   consoleInput.value = '';
   consoleOutput.textContent = '';
   transcript = new PANTranscript();

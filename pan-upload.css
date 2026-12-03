@@ -36,10 +36,12 @@
   font-weight: 600;
 }
 
-.panos-method select {
+.panos-method select,
+.panos-method input {
   width: 100%;
   color: #1d394d;
-  border-color: #bbcad7;
+  border: 1px solid #bbcad7;
+  border-radius: 8px;
   padding: 8px;
   font-weight: 500;
 }
