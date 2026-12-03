@@ -269,8 +269,139 @@ export function isPANCommitCommand(input) {
   return Boolean(command) && ('commit'.startsWith(command) || command === 'commit-all');
 }
 
+async function readPANAtPrompt(exchange, command, prompt, signal, step, timeoutMs) {
+  const response = await readCommand(exchange, command, signal, step, timeoutMs);
+  if (response.prompt?.text !== prompt.text) return null;
+  const body = commandBody(response, command, prompt);
+  if (prompt.mode === 'configuration' && body?.at(-1) === '[edit]') body.pop();
+  return body;
+}
+
+async function readCandidateDiff(exchange, prompt, signal) {
+  const command = prompt.mode === 'configuration' ? 'run show config diff' : 'show config diff';
+  const diff = await readPANAtPrompt(exchange, command, prompt, signal, 'de kandidaatcontrole', 60000);
+  if (diff?.length === 0 || diff?.join('\n') === 'No configuration changes.') return [];
+  if (diff?.some(line => /^[+-]\s+\S/.test(line))) return diff;
+  throw panError('PAN_CANDIDATE', 'De PAN-OS-kandidaatconfiguratie kon niet worden gecontroleerd.');
+}
+
+async function readPANConfigSection(exchange, path, tag, prompt, signal) {
+  const {body} = await readPANOperational(exchange, `show config running xpath ${path}`, prompt, signal,
+    'het controleren van de bestaande poorten', 60000);
+  const document = new DOMParser().parseFromString(body.join('\n'), 'application/xml');
+  const result = document.querySelector('response[status="success"] > result');
+  if (!result || document.querySelector('parsererror')) {
+    throw panError('PAN_PORTS', 'De bestaande poortinstellingen konden niet worden gelezen.');
+  }
+  if (!result.children.length && !result.textContent.trim()) return null;
+  if (result.children.length === 1 && result.firstElementChild.localName === tag) return result.firstElementChild;
+  throw panError('PAN_PORTS', 'De firewall gaf een onverwachte indeling voor de bestaande poorten.');
+}
+
+async function planPANPortChanges(queue, exchange, prompt, signal) {
+  const portZones = new Map();
+  const portIPs = new Map();
+  for (const command of queue) {
+    const zone = /^set zone ([\w.-]+) network layer3 (?:\[ *([^\]]+)\]|([\w./-]+))$/.exec(command);
+    if (zone) {
+      for (const port of (zone[2] ?? zone[3]).trim().split(/ +/)) {
+        if (!/^[\w./-]+$/.test(port) || (portZones.has(port) && portZones.get(port) !== zone[1])) {
+          throw panError('PAN_PORTS', 'De verzendlijst bevat een ongeldige of dubbele zonetoewijzing.');
+        }
+        portZones.set(port, zone[1]);
+      }
+    }
+    const ip = /^set network interface ethernet (ethernet\d+\/\d+) layer3 ip ((?:\d{1,3}\.){3}\d{1,3}\/\d{1,2})$/.exec(command);
+    if (ip) {
+      if (!portIPs.has(ip[1])) portIPs.set(ip[1], new Set());
+      portIPs.get(ip[1]).add(ip[2]);
+    }
+  }
+  if (!portZones.size && !portIPs.size) return [];
+
+  return withPANXmlOutput(exchange, prompt, signal, async () => {
+    const changes = [];
+    if (portZones.size) {
+      const zones = await readPANConfigSection(exchange, 'devices/entry/vsys/entry/zone', 'zone', prompt, signal);
+      for (const member of zones?.querySelectorAll('entry > network > layer3 > member') ?? []) {
+        const port = member.textContent.trim();
+        const current = member.closest('zone > entry').getAttribute('name');
+        if (!portZones.has(port) || current === portZones.get(port)) continue;
+        if (!/^[\w.-]+$/.test(current ?? '')) {
+          throw panError('PAN_PORTS', 'Een bestaande zone op een projectpoort heeft een onverwachte naam.');
+        }
+        changes.push(`delete zone ${current} network layer3 ${port}`);
+      }
+    }
+    if (portIPs.size) {
+      const ethernet = await readPANConfigSection(exchange, 'devices/entry/network/interface/ethernet', 'ethernet', prompt, signal);
+      for (const entry of ethernet?.querySelectorAll('entry > layer3 > ip > entry') ?? []) {
+        const port = entry.closest('ethernet > entry').getAttribute('name');
+        const desired = portIPs.get(port);
+        const ip = entry.getAttribute('name');
+        if (!desired || desired.has(ip)) continue;
+        if (!/^(?:\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(ip ?? '')) {
+          throw panError('PAN_PORTS', 'Een bestaande IPv4-toewijzing op een projectpoort heeft een onverwachte indeling.');
+        }
+        changes.push(`delete network interface ethernet ${port} layer3 ip ${ip}`);
+      }
+    }
+    return changes;
+  });
+}
+
+async function replaceCandidateFromRunning(exchange, prompt, signal, originalDiff, onSnapshot) {
+  const time = new Date().toISOString().slice(0, 19).replace(/\D/g, '');
+  const snapshot = `before-upload-${time}-${crypto.randomUUID().slice(0, 8)}.xml`;
+  const saved = await readPANAtPrompt(exchange, `save config to ${snapshot}`, prompt, signal,
+    'het maken van de herstelkopie', 60000);
+  if (saved?.length !== 1 || saved[0].replace(/\.$/, '') !== `Config saved to ${snapshot}`) {
+    throw panError('PAN_SNAPSHOT', 'De firewall heeft de herstelkopie niet bevestigd.');
+  }
+  onSnapshot(snapshot);
+
+  const currentDiff = await readCandidateDiff(exchange, prompt, signal);
+  if (currentDiff.join('\n') !== originalDiff.join('\n')) {
+    throw panError('PAN_CANDIDATE_CHANGED', 'De kandidaat is tijdens het maken van de herstelkopie gewijzigd.');
+  }
+
+  const loaded = await readPANAtPrompt(exchange, 'load config from running-config.xml', prompt, signal,
+    'het laden van de actieve configuratie in de candidate', 60000);
+  if (loaded?.length !== 1 || loaded[0].replace(/\.$/, '') !== 'Config loaded from running-config.xml' ||
+      (await readCandidateDiff(exchange, prompt, signal)).length !== 0) {
+    throw panError('PAN_CANDIDATE', 'De actieve configuratie kon niet als uitgangspunt worden bevestigd.');
+  }
+}
+
+async function validatePANProfile(exchange, prompt, signal) {
+  const operation = 'de PAN-OS-validatie';
+  const started = await readPANAtPrompt(exchange, 'validate full', prompt, signal, operation, 60000);
+  const id = started?.map(line => /^Validate job enqueued with jobid (\d{1,10})$/i.exec(line)?.[1]).find(Boolean);
+  if (!id) {
+    if (started?.some(line => /^(?:No configuration changes|There are no changes to validate)\.?$/i.test(line)) &&
+        (await readCandidateDiff(exchange, prompt, signal)).length === 0) return false;
+    throw panError('PAN_VALIDATION', 'De firewall heeft de start van de validatie niet bevestigd.');
+  }
+
+  const deadline = performance.now() + 180000;
+  do {
+    const output = await readPANAtPrompt(exchange, `run show jobs id ${id}`, prompt, signal, operation);
+    const result = output?.map(line => /\b(\d+)\s+Validate\s+(PEND|ACT|FIN)\s+(PEND|OK|FAIL)\b/.exec(line))
+      .find(row => row?.[1] === id);
+    if (!result) throw panError('PAN_VALIDATION', `Het resultaat van validatiejob ${id} is niet te lezen.`);
+    if (result[2] === 'FIN') {
+      if (result[3] === 'OK') return true;
+      throw panError('PAN_VALIDATION', `De firewall keurde de kandidaat af in validatiejob ${id}. Bekijk de fout in de console.`);
+    }
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    checkAbort(signal);
+  } while (performance.now() < deadline);
+  throw panError('PAN_VALIDATION', `Validatiejob ${id} is nog bezig. Bekijk het resultaat in de console.`);
+}
+
 export async function stagePAN(commands, exchange, {
   expectedDevice, requiredTrain, requiredModel, signal, onProgress = () => {},
+  fullProfile = false, onSnapshot = () => {}, onValidation = () => {},
 } = {}) {
   if (!Array.isArray(commands) || !commands.length) throw panError('PAN_INPUT', 'Voeg minstens één PAN-OS-set-opdracht toe.');
   const queue = Array.from(commands, (command, index) => checkedCommand(command, index + 1));
@@ -290,16 +421,11 @@ export async function stagePAN(commands, exchange, {
     throw panError('PAN_MODEL', `Het Configcache-profiel vereist een ${requiredModel}. De aangesloten firewall is een ${device.model}.`);
   }
 
-  const diffCommand = 'show config diff';
-  const diff = await readCommand(exchange, diffCommand, signal, 'de kandidaatcontrole', 60000);
-  const candidate = commandBody(diff, diffCommand, prompt);
-  if (diff.prompt?.text !== prompt.text || !candidate ||
-      (candidate.length !== 0 && candidate.join('\n') !== 'No configuration changes.')) {
-    const changed = diff.prompt?.text === prompt.text && candidate?.some(line => /^[+-]/.test(line));
-    throw panError('PAN_CANDIDATE', changed
-      ? 'Er staan al wijzigingen in de candidate. Bekijk ze in de console.'
-      : 'Een lege PAN-OS-kandidaatconfiguratie kon niet worden bevestigd. Controleer de kandidaat in de console.');
+  const candidateDiff = await readCandidateDiff(exchange, prompt, signal);
+  if (candidateDiff.length && !fullProfile) {
+    throw panError('PAN_CANDIDATE', 'Er staan al wijzigingen in de candidate. Bekijk ze in de console.');
   }
+  const portChanges = fullProfile ? await planPANPortChanges(queue, exchange, prompt, signal) : [];
 
   const configurationPrompt = `${prompt.text.slice(0, -1)}#`;
   const configure = await readCommand(exchange, 'configure', signal, 'het openen van de configuratiemodus');
@@ -309,6 +435,19 @@ export async function stagePAN(commands, exchange, {
     throw panError('PAN_CONFIGURE', 'De hoofdmodus voor PAN-OS-configuratie kon niet worden bevestigd.');
   }
 
+  if (candidateDiff.length) {
+    await replaceCandidateFromRunning(exchange, configure.prompt, signal, candidateDiff, onSnapshot);
+  } else if (portChanges.length && (await readCandidateDiff(exchange, configure.prompt, signal)).length) {
+    throw panError('PAN_CANDIDATE_CHANGED', 'De kandidaat is tijdens de poortcontrole gewijzigd.');
+  }
+
+  for (const command of portChanges) {
+    const reply = await readPANAtPrompt(exchange, command, configure.prompt, signal, 'het voorbereiden van de projectpoorten');
+    if (reply?.length !== 0) {
+      throw panError('PAN_PORTS', 'Een bestaande poortinstelling kon niet worden vervangen. Bekijk de fout in de console.');
+    }
+  }
+
   for (const [index, command] of queue.entries()) {
     const response = await readCommand(exchange, command, signal, `opdracht ${index + 1} van ${queue.length}`);
     if (response.prompt?.text !== configurationPrompt || commandBody(response, command, configure.prompt)?.join('\n') !== '[edit]') {
@@ -316,6 +455,10 @@ export async function stagePAN(commands, exchange, {
     }
     onProgress(index + 1, queue.length);
     checkAbort(signal);
+  }
+  if (fullProfile) {
+    onValidation();
+    return {count:queue.length, validated:await validatePANProfile(exchange, configure.prompt, signal)};
   }
   return {count:queue.length};
 }

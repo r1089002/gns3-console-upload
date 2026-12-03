@@ -10,7 +10,7 @@ De brongegevens tonen de datum van de Configcache-kopie en of de laatste opslag 
 
 Een open COM-verbinding blijft beschikbaar terwijl je in het rack wisselt. Sluit de consolekabel aan op het gekozen toestel en druk op **Enter** voor een verse prompt. Een fabrieksnaam zoals `Switch#` werkt direct. Een herkenbare naam van een ander racktoestel blokkeert de upload. Je start elke upload zelf. Tijdens een overdracht wacht de toestelkeuze tot de consolebewerking klaar is.
 
-Bij een volledig bevestigde overdracht verschijnt kort confetti. Voor PAN-OS is dat zodra alle opdrachten in de candidate bevestigd zijn. De animatie volgt je instelling voor minder beweging.
+Bij een volledig bevestigde overdracht verschijnt kort confetti. Een beoordeeld PAN-OS 10.1- of 10.2-profiel rondt de overdracht af met validatie op de firewall. De animatie volgt je instelling voor minder beweging.
 
 ## Fysieke console en upload
 
@@ -67,6 +67,8 @@ Bij **FW-NY** en **FW-BRU** staan de Configcache-datum en het doelprofiel boven 
 Verbind de USB-console en meld je aan tot je de `>`-prompt ziet. Het aanmeldwachtwoord is leesbaar tijdens het typen. Na Enter wordt het invulveld gewist. De console toont alle verstuurde opdrachten volledig, inclusief wachtwoorden of sleutels die deel uitmaken van een opdracht. Bij toestelcontrole en upload schakelt de pagina de CLI-paginering uit en stelt ze de terminalhoogte en -breedte in op 500. De pagina controleert het fysieke toestel en de candidate voordat ze de configuratiecommando’s verstuurt.
 
 De profielen **PAN-OS 10.1** en **PAN-OS 10.2** ondersteunen de beoordeelde cachekopieën voor PA-440 en PA-220. **Bronversie** toont de oorspronkelijke USB-regels voor de PA-VM. Een gewijzigde kopie vraagt een nieuwe beoordeling voor een vertaling. Een upload controleert het model, de gekozen PAN-OS-reeks en de candidate. [Compatibele firmware per model](https://docs.paloaltonetworks.com/compatibility-matrix/reference/supported-os-releases-by-model/palo-alto-networks-next-gen-firewalls)
+
+Bij **Naar candidate uploaden** maakt een vertaald profiel eerst een benoemde herstelkopie als er al kandidaatwijzigingen staan. Na bevestiging van die kopie gebruikt de uploader de actieve configuratie als basis voor de nieuwe candidate. Hij vervangt afwijkende zonelidmaatschappen en IPv4-adressen op de poorten uit het profiel, verstuurt alle voorbereide regels en leest het resultaat van de validatiejob. De herstelkopie staat op de firewall en haar naam staat bij de uploadstatus. [Herstelkopieën in PAN-OS](https://knowledgebase.paloaltonetworks.com/KCSArticleDetail?id=kA10g000000ClJ9CAK)
 
 **Commit blokkeren** staat standaard aan bij elke Palo Alto-toestelkeuze en elke nieuwe USB-verbinding. De optie houdt handmatige `commit`-opdrachten tegen in de console van de uploader. Je kunt de candidate blijven bekijken en valideren. Zet de optie bewust uit als je via die console zelf wilt committen.
 

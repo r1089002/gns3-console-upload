@@ -1,7 +1,7 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_PAGER_PROMPT, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261203-pa440-usb-1';
+import { PAN_PAGER_PROMPT, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261203-panos-full-upload';
 import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261203-pa440-usb-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -224,6 +224,7 @@ function render() {
   $('vpnKeyControl').hidden = !manualVPNKey;
   $('vpnKeyGateway').textContent = vpnGateway ?? '';
   vpnKey.disabled = !manualVPNKey || operation !== null || leaving;
+  $('candidateUploadHelp').hidden = !prepared || selectedProfile().id === 'native';
   $('upload').disabled = !targetKnown || !canCheck || !prepared || Boolean(waitingForVPNKey);
   $('stop').hidden = operation === null;
   $('stop').textContent = operation?.label === 'Toestel controleren' ? 'Controle stoppen' : 'Upload stoppen';
@@ -716,6 +717,8 @@ $('upload').onclick = event => {
     return;
   }
   vpnKey.value = '';
+  $('candidateBackup').hidden = true;
+  $('candidateBackup').textContent = '';
   let confirmed = 0;
   progress(0, commands.length);
   status('Console voorbereiden en fysieke firewall controleren…', 'uploading', 'Upload actief');
@@ -736,6 +739,17 @@ $('upload').onclick = event => {
       }
       const result = await stagePAN(commands, exchange, {
         expectedDevice, requiredTrain:profile.train, requiredModel:actualModel, signal,
+        fullProfile:profile.id !== 'native',
+        onSnapshot(name) {
+          if (leaving || signal.aborted) return;
+          $('candidateBackup').textContent = `Herstelkopie op de firewall · ${name}`;
+          $('candidateBackup').hidden = false;
+          status('Herstelkopie gemaakt. Nieuwe candidate klaarzetten…', 'uploading', 'Upload actief');
+        },
+        onValidation() {
+          if (leaving || signal.aborted) return;
+          status('Alle opdrachten bevestigd. De firewall valideert de candidate…', 'uploading', 'Validatie actief');
+        },
         onProgress(count, total) {
           if (leaving || signal.aborted) return;
           confirmed = count;
@@ -744,8 +758,11 @@ $('upload').onclick = event => {
         }
       });
       if (leaving) return;
-      status(`${result.count} van ${commands.length} opdrachten in de candidate bevestigd. Bekijk en valideer de wijzigingen.`,
-        'done', 'Candidate bijgewerkt');
+      const completion = result.validated === true ? 'De firewall heeft de candidate gevalideerd.'
+        : result.validated === false ? 'De candidate komt overeen met de actieve config.'
+        : 'Bekijk en valideer de wijzigingen.';
+      status(`${result.count} van ${commands.length} opdrachten in de candidate bevestigd. ${completion}`, 'done',
+        result.validated ? 'Candidate gevalideerd' : 'Candidate bijgewerkt');
     } catch (error) {
       if (leaving) return;
       const message = signal.aborted ? 'Upload gestopt.' : operationError(error);

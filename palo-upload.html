@@ -8,7 +8,7 @@
   <title>Upload Palo Alto config · Project 2026</title>
   <link rel="stylesheet" href="style.css?v=20261130-core-upload-1">
   <link rel="stylesheet" href="pan-upload.css?v=20261203-pa440-usb-1">
-  <script type="module" src="pan-upload-page.mjs?v=20261203-panos-vpn-background"></script>
+  <script type="module" src="pan-upload-page.mjs?v=20261203-panos-full-upload"></script>
 </head>
 <body>
 <main class="upload-app" id="app" data-phase="waiting">
@@ -67,10 +67,12 @@
         <div class="progress-title"><label for="uploadProgress">Upload naar candidate</label><span id="uploadValue">0%</span></div>
         <progress id="uploadProgress" max="100" value="0"></progress>
         <p id="uploadStatus" class="console-message" role="status">Controleer het toestel en bekijk de voorbereide regels.</p>
+        <p id="candidateBackup" class="progress-note" role="status" hidden></p>
         <div class="actions">
-          <button id="upload" type="button" aria-describedby="uploadStatus cache-verification" disabled>Naar candidate uploaden</button>
+          <button id="upload" type="button" aria-describedby="uploadStatus cache-verification candidateUploadHelp" disabled>Naar candidate uploaden</button>
           <button id="stop" class="secondary danger" type="button" hidden>Upload stoppen</button>
         </div>
+        <p id="candidateUploadHelp" class="progress-note" hidden>Bij openstaande wijzigingen maakt de uploader eerst een herstelkopie op de firewall. Daarna zet hij de configuratie klaar vanaf de actieve config en valideert hij de candidate.</p>
       </div>
 
       <p id="configCount" class="progress-note panos-count" role="status">Nog geen opdrachten klaargezet.</p>
