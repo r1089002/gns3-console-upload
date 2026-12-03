@@ -1,4 +1,4 @@
-import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261203-panos-port-references';
+import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261203-panos-overwrite';
 
 export const PA440_101_TRAIN = '10.1';
 
