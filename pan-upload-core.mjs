@@ -286,9 +286,14 @@ async function readCandidateDiff(exchange, prompt, signal) {
 }
 
 async function readPANConfigSection(exchange, path, tag, prompt, signal) {
-  const {body} = await readPANOperational(exchange, `show config running xpath ${path}`, prompt, signal,
+  const response = await readCommand(exchange, `show config running xpath ${path}`, signal,
     'het controleren van de bestaande poorten', 60000);
-  const document = new DOMParser().parseFromString(body.join('\n'), 'application/xml');
+  const xmlStart = response.output.indexOf('<response');
+  const xmlEnd = response.output.lastIndexOf('</response>') + '</response>'.length;
+  if (response.prompt?.text !== prompt.text || xmlStart < 0 || xmlEnd <= xmlStart) {
+    throw panError('PAN_PORTS', 'De firewall gaf geen volledige XML voor de bestaande poortinstellingen.');
+  }
+  const document = new DOMParser().parseFromString(response.output.slice(xmlStart, xmlEnd), 'application/xml');
   const result = document.querySelector('response[status="success"] > result');
   if (!result || document.querySelector('parsererror')) {
     throw panError('PAN_PORTS', 'De bestaande poortinstellingen konden niet worden gelezen.');
