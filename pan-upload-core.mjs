@@ -303,6 +303,41 @@ async function readPANConfigSection(exchange, path, tag, prompt, signal) {
   throw panError('PAN_PORTS', 'De firewall gaf een onverwachte indeling voor de bestaande poorten.');
 }
 
+function panObjectName(entry) {
+  const name = entry?.getAttribute('name');
+  if (!name || !/^[\w. -]+$/.test(name)) {
+    throw panError('PAN_PORTS', 'Een bestaande NAT- of BGP-verwijzing heeft een onverwachte objectnaam.');
+  }
+  return name.includes(' ') ? `"${name}"` : name;
+}
+
+async function planPANAddressReferences(queue, addresses, exchange, prompt, signal) {
+  const isRetired = node => Boolean(node && addresses.has(node.textContent.trim().split('/')[0]));
+  const changes = [];
+  const nat = await readPANConfigSection(exchange, 'devices/entry/vsys/entry/rulebase/nat', 'nat', prompt, signal);
+  for (const ip of nat?.querySelectorAll('rules > entry > source-translation interface-address > ip') ?? []) {
+    if (!isRetired(ip)) continue;
+    if (!queue.some(command => command.startsWith('set rulebase nat rules '))) {
+      throw panError('PAN_PORTS', 'Een bestaande NAT-regel gebruikt een oud poortadres en het doelprofiel bevat geen NAT-regels.');
+    }
+    changes.push(`delete rulebase nat rules ${panObjectName(ip.closest('rules > entry'))}`);
+  }
+  const routers = await readPANConfigSection(exchange, 'devices/entry/network/virtual-router', 'virtual-router', prompt, signal);
+  for (const group of routers?.querySelectorAll('entry > protocol > bgp > peer-group > entry') ?? []) {
+    const peers = [...group.querySelectorAll(':scope > peer > entry')];
+    const retired = peers.filter(peer => isRetired(peer.querySelector(':scope > local-address > ip')));
+    if (!retired.length) continue;
+    const router = panObjectName(group.closest('virtual-router > entry'));
+    if (!queue.some(command => command.startsWith(`set network virtual-router ${router} protocol bgp peer-group `))) {
+      throw panError('PAN_PORTS', 'Een bestaande BGP-peer gebruikt een oud poortadres buiten de router van het doelprofiel.');
+    }
+    const path = `delete network virtual-router ${router} protocol bgp peer-group ${panObjectName(group)}`;
+    if (retired.length === peers.length) changes.push(path);
+    else for (const peer of retired) changes.push(`${path} peer ${panObjectName(peer)}`);
+  }
+  return [...new Set(changes)];
+}
+
 async function planPANPortChanges(queue, exchange, prompt, signal) {
   const portZones = new Map();
   const portIPs = new Map();
@@ -326,6 +361,8 @@ async function planPANPortChanges(queue, exchange, prompt, signal) {
 
   return withPANXmlOutput(exchange, prompt, signal, async () => {
     const changes = [];
+    const retired = new Set();
+    const ipChanges = [];
     if (portZones.size) {
       const zones = await readPANConfigSection(exchange, 'devices/entry/vsys/entry/zone', 'zone', prompt, signal);
       for (const member of zones?.querySelectorAll('entry > network > layer3 > member') ?? []) {
@@ -348,16 +385,19 @@ async function planPANPortChanges(queue, exchange, prompt, signal) {
         if (!/^(?:\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(ip ?? '')) {
           throw panError('PAN_PORTS', 'Een bestaande IPv4-toewijzing op een projectpoort heeft een onverwachte indeling.');
         }
-        changes.push(`delete network interface ethernet ${port} layer3 ip ${ip}`);
+        retired.add(ip.split('/')[0]);
+        ipChanges.push(`delete network interface ethernet ${port} layer3 ip ${ip}`);
       }
     }
-    return changes;
+    const references = retired.size ? await planPANAddressReferences(queue, retired, exchange, prompt, signal) : [];
+    return [...references, ...changes, ...ipChanges];
   });
 }
 
 async function replaceCandidateFromRunning(exchange, prompt, signal, originalDiff, onSnapshot) {
-  const time = new Date().toISOString().slice(0, 19).replace(/\D/g, '');
-  const snapshot = `before-upload-${time}-${crypto.randomUUID().slice(0, 8)}.xml`;
+  // PAN-OS 10.1.3 limits the whole filename, including the extension, to 32 characters.
+  const date = new Date().toISOString().slice(2, 10).replaceAll('-', '');
+  const snapshot = `before-upload-${date}-${crypto.randomUUID().slice(0, 7)}.xml`;
   const saved = await readPANAtPrompt(exchange, `save config to ${snapshot}`, prompt, signal,
     'het maken van de herstelkopie', 60000);
   if (saved?.length !== 1 || saved[0].replace(/\.$/, '') !== `Config saved to ${snapshot}`) {
