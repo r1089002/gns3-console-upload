@@ -194,7 +194,7 @@ function select(entry, allowPrevious = false) {
 
   const url = new URL(entry.kind === 'panos' ? './palo-upload.html' : './upload.html', location.href);
   url.searchParams.set('rack', '1');
-  url.searchParams.set('v', entry.kind === 'panos' ? '20261203-pa440-usb-2' : '20261201-cisco-upload-1');
+  url.searchParams.set('v', entry.kind === 'panos' ? '20261203-panos-commit-option' : '20261201-cisco-upload-1');
   if (token.test(launch)) url.searchParams.set('launch', launch);
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');

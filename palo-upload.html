@@ -8,7 +8,7 @@
   <title>Upload Palo Alto config · Project 2026</title>
   <link rel="stylesheet" href="style.css?v=20261130-core-upload-1">
   <link rel="stylesheet" href="pan-upload.css?v=20261203-pa440-usb-1">
-  <script type="module" src="pan-upload-page.mjs?v=20261203-pa440-usb-2"></script>
+  <script type="module" src="pan-upload-page.mjs?v=20261203-panos-commit-option"></script>
 </head>
 <body>
 <main class="upload-app" id="app" data-phase="waiting">
@@ -42,6 +42,9 @@
           <option value="mgt">XML via MGT · PA-440</option>
         </select>
       </label>
+      <div class="save-control">
+        <label class="save-option"><input id="block-commit" type="checkbox" autocomplete="off" checked> Commit blokkeren</label>
+      </div>
       <div id="serialTransfer">
       <div id="cacheSource" class="panos-source" role="status" hidden>
         <span id="cache-label"></span>
@@ -134,7 +137,6 @@
       <div class="console-shortcuts">
         <button id="console-more" class="secondary" type="button" hidden>Volgende pagina (spatie)</button>
         <button id="console-interrupt" class="secondary" type="button" aria-label="Opdracht onderbreken (Ctrl+C)" disabled>Ctrl+C</button>
-        <label class="save-option"><input id="block-commit" type="checkbox" autocomplete="off" checked> Commit blokkeren</label>
       </div>
       <p id="console-message" class="console-message" role="status">Sluit de USB-consolekabel aan, sluit PuTTY en klik op Verbinden.</p>
     </section>

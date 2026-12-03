@@ -153,7 +153,8 @@ function showCachedProfile() {
 
 function render() {
   const open = consoleState === 'open';
-  const manual = open && !operation && !writingManually && !leaving;
+  const idle = !operation && !writingManually && !leaving;
+  const manual = open && idle;
   const prompt = panPrompt(transcript.prompt);
   const promptReady = !rackPanel || (open && rackPromptRequested && rackPanel.allowsHostname(prompt?.hostname));
   enteringPassword = transcript.password || (enteringPassword && consoleInput.value !== '');
@@ -174,7 +175,7 @@ function render() {
   consoleInput.disabled = !manual || transcript.more;
   $('console-enter').disabled = consoleInput.disabled;
   $('console-interrupt').disabled = !manual;
-  blockCommit.disabled = !manual;
+  blockCommit.disabled = !idle || (!open && consoleState !== 'closed');
   $('console-more').hidden = !manual || !transcript.more || transcript.mode === 'upload';
   $('checkDevice').hidden = showMgt;
   $('checkDevice').disabled = !canCheck;
@@ -355,6 +356,7 @@ function finishClose(owned, result, message) {
 async function closeConsole(owned, message) {
   if (session !== owned || ['closing', 'blocked'].includes(consoleState)) return;
   consoleState = 'closing';
+  blockCommit.checked = true;
   checkedDevice = null;
   invalidateMgtProfile();
   consoleInput.value = '';
@@ -391,7 +393,6 @@ $('console-connect').onclick = async event => {
     return;
   }
 
-  blockCommit.checked = true;
   const baudRate = Number($('baud').value);
   consoleState = 'choosing';
   consoleMessage('Kies de USB-consolepoort van je fysieke firewall.');
