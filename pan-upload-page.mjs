@@ -16,6 +16,7 @@ const uploadMethod = $('panosMethod');
 const targetVersion = $('panosTarget');
 const xmlFormat = $('mgtXmlFormat');
 const vpnKey = $('vpnKey');
+const vpnKeyStatus = $('vpnKeyStatus');
 const params = new URLSearchParams(location.search);
 const target = params.get('device');
 const cacheRequested = params.get('source') === 'cache';
@@ -99,6 +100,7 @@ let rackPromptRequested = false;
 let mgtProfile = null;
 let mgtXml = null;
 let downloadingXml = false;
+let vpnPrefill = null;
 const mgtMode = () => uploadMethod.value === 'mgt';
 const convertXml = () => rackPanel?.panosXML101 && xmlFormat.value === 'pan101';
 const selectedProfile = () => cachedSource?.profiles.find(profile => profile.id === targetVersion.value);
@@ -133,6 +135,36 @@ function showPrepared(commands) {
   progress(0, commands.length);
 }
 
+function showVPNKeyStatus(message = '') {
+  vpnKeyStatus.textContent = message;
+  vpnKeyStatus.hidden = !message;
+}
+
+function clearVPNKey() {
+  vpnPrefill = null;
+  vpnKey.value = '';
+  showVPNKeyStatus();
+}
+
+async function prefillVPNKey() {
+  const profile = selectedProfile();
+  if (!rackPanel?.readVPNKey || !profile?.vpnGateway || mgtMode() || leaving || vpnPrefill || vpnKey.value) return;
+  const request = vpnPrefill = {};
+  showVPNKeyStatus('VPN-sleutel ophalen…');
+  const key = await rackPanel.readVPNKey(profile.vpnGateway, cachedSource.capturedAt).catch(() => null);
+  if (vpnPrefill !== request) return;
+  vpnPrefill = null;
+  if (!leaving && !mgtMode() && !vpnKey.value) {
+    vpnKey.value = key ?? '';
+    showVPNKeyStatus(key ? 'VPN-sleutel automatisch ingevuld.' : 'Vul de VPN-sleutel zelf in.');
+  }
+}
+
+vpnKey.oninput = () => {
+  vpnPrefill = null;
+  showVPNKeyStatus();
+};
+
 function showCachedProfile() {
   const profile = selectedProfile();
   if (!profile) return;
@@ -149,6 +181,7 @@ function showCachedProfile() {
   }
   if (consoleState === 'open' && !operation) showPromptHint();
   render();
+  void prefillVPNKey();
 }
 
 function render() {
@@ -506,7 +539,7 @@ consoleInput.onkeydown = event => {
 };
 
 targetVersion.onchange = () => {
-  vpnKey.value = '';
+  clearVPNKey();
   if (!targetVersion.disabled && !leaving) showCachedProfile();
 };
 
@@ -546,6 +579,8 @@ uploadMethod.onchange = () => {
   if (uploadMethod.disabled) return;
   if (consoleState === 'open') showPromptHint();
   render();
+  if (mgtMode()) clearVPNKey();
+  else void prefillVPNKey();
 };
 
 xmlFormat.onchange = () => {
@@ -676,7 +711,7 @@ $('upload').onclick = event => {
     vpnKey.focus();
     return;
   }
-  vpnKey.value = '';
+  clearVPNKey();
   let confirmed = 0;
   progress(0, commands.length);
   status('Console voorbereiden en fysieke firewall controleren…', 'uploading', 'Upload actief');
@@ -816,7 +851,7 @@ window.addEventListener('pagehide', () => {
   clearReview();
   mgtProfile = null;
   mgtXml = null;
-  vpnKey.value = '';
+  clearVPNKey();
   consoleInput.value = '';
   consoleOutput.textContent = '';
   transcript = new PANTranscript();

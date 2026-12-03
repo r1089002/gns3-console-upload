@@ -22,7 +22,7 @@ const errors = {
 };
 
 let origin, ticket, current, assetTimer, requestTimer, usb, closing = false;
-let privateSNMP = false, panosXML = false, panosXML101 = false;
+let privateSNMP = false, privateIKE = false, panosXML = false, panosXML101 = false;
 const devices = new Map();
 const buttons = new Map();
 
@@ -87,7 +87,7 @@ function renderRack(rack) {
 
 function detachPanel() {
   if (!current) return;
-  finishSNMP(current);
+  for (const kind of current.profileRequests.keys()) finishProfile(current, kind);
   finishXML(current, {error:'cancelled'});
   current.observer?.disconnect();
   if (usb) {
@@ -99,33 +99,40 @@ function detachPanel() {
   frame.remove();
 }
 
-function finishSNMP(selection, sealed) {
-  const target = selection.snmpRequest;
+function finishProfile(selection, kind, sealed) {
+  const target = selection.profileRequests.get(kind);
   if (!target) return;
-  selection.snmpRequest = null;
+  selection.profileRequests.delete(kind);
   clearTimeout(target.timer);
   target.resolve(sealed);
 }
 
-async function readSNMP(selection, sourceHostname) {
-  if (selection !== current || closing || selection.pending) return null;
+async function readPrivateProfile(selection, kind, fields = {}) {
+  if (selection !== current || closing || selection.pending || !window.opener || window.opener.closed) return null;
   try {
     const envelope = await createSNMPEnvelope();
     if (selection !== current || closing) return null;
     const id = crypto.randomUUID().replaceAll('-', '');
     const sealed = await new Promise(resolve => {
-      finishSNMP(selection);
-      const timer = setTimeout(() => finishSNMP(selection), 16000);
-      selection.snmpRequest = {id, timer, resolve};
-      window.opener.postMessage({version:1,type:'rack-upload-snmp-request',ticket,
-        request:id,device:selection.entry.id,key:envelope.key}, origin);
+      finishProfile(selection, kind);
+      const timer = setTimeout(() => finishProfile(selection, kind), 16000);
+      selection.profileRequests.set(kind, {id, timer, resolve});
+      window.opener.postMessage({version:1,type:`rack-upload-${kind}-request`,ticket,
+        request:id,device:selection.entry.id,key:envelope.key,...fields}, origin);
     });
     const profile = await envelope.open(sealed);
-    return selection === current && !closing
-      ? boundSNMPCredentials(profile, selection.entry, sourceHostname) : null;
+    return selection === current && !closing ? profile : null;
   } catch {
     return null;
   }
+}
+
+async function readVPNKey(selection, gateway, capturedAt) {
+  const profile = await readPrivateProfile(selection, 'ike', {gateway,capturedAt});
+  if (profile?.id !== selection.entry.id || profile.name !== selection.entry.name ||
+      profile.gateway !== gateway || profile.capturedAt !== capturedAt ||
+      typeof profile.psk !== 'string' || !/^[\x21-\x7e]{1,128}$/.test(profile.psk) || profile.psk.includes('?')) return null;
+  return profile.psk;
 }
 
 function finishXML(selection, result) {
@@ -194,14 +201,14 @@ function select(entry, allowPrevious = false) {
 
   const url = new URL(entry.kind === 'panos' ? './palo-upload.html' : './upload.html', location.href);
   url.searchParams.set('rack', '1');
-  url.searchParams.set('v', entry.kind === 'panos' ? '20261203-panos-commit-option' : '20261201-cisco-upload-1');
+  url.searchParams.set('v', entry.kind === 'panos' ? '20261203-panos-vpn-prefill' : '20261201-cisco-upload-1');
   if (token.test(launch)) url.searchParams.set('launch', launch);
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');
   frame.title = `Upload config voor ${entry.name}`;
   frame.src = url.href;
   const request = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
-  const selection = current = {entry, frame, request, previousAt, pending:true};
+  const selection = current = {entry, frame, request, previousAt, pending:true, profileRequests:new Map()};
   $('rack-panel').append(frame);
   updateButtons();
   if (window.matchMedia('(min-width: 621px)').matches) window.scrollTo(0, 0);
@@ -224,7 +231,9 @@ window.attachRackUploadPanel = (frameWindow, handlers) => {
   return {
     name:selection.entry.name,
     readSNMPCredentials:privateSNMP && selection.entry.kind === 'cisco'
-      ? hostname => readSNMP(selection, hostname) : undefined,
+      ? async hostname => boundSNMPCredentials(await readPrivateProfile(selection, 'snmp'), selection.entry, hostname) : undefined,
+    readVPNKey:privateIKE && selection.entry.kind === 'panos'
+      ? (gateway, capturedAt) => readVPNKey(selection, gateway, capturedAt) : undefined,
     downloadPanosXML:panosXML && selection.entry.kind === 'panos'
       ? basis => requestXML(selection, basis) : undefined,
     panosXML101,
@@ -278,6 +287,7 @@ window.addEventListener('message', event => {
     origin = event.origin;
     ticket = data.ticket;
     privateSNMP = data.privateSNMP === true;
+    privateIKE = data.privateIKE === true;
     panosXML = data.panosXML === true;
     panosXML101 = panosXML && data.panosXML101 === true;
     renderRack(data.rack);
@@ -285,9 +295,10 @@ window.addEventListener('message', event => {
   } else if (ticket && event.origin === origin && data.type === 'rack-upload-source' && data.ticket === ticket &&
       current?.request === data.request && current.entry.id === data.device) {
     finishSelection(current, data);
-  } else if (ticket && event.origin === origin && data.type === 'rack-upload-snmp' && data.ticket === ticket &&
-      current?.snmpRequest?.id === data.request && current.entry.id === data.device) {
-    finishSNMP(current, data.sealed);
+  } else if (ticket && event.origin === origin && data.ticket === ticket &&
+      (data.type === 'rack-upload-snmp' || data.type === 'rack-upload-ike') && current?.entry.id === data.device) {
+    const kind = data.type === 'rack-upload-ike' ? 'ike' : 'snmp';
+    if (current.profileRequests.get(kind)?.id === data.request) finishProfile(current, kind, data.sealed);
   } else if (ticket && event.origin === origin && data.type === 'rack-upload-xml-result' && data.ticket === ticket &&
       current?.xmlRequest?.id === data.request && current.entry.id === data.device) {
     finishXML(current, {metadata:data.metadata, error:data.error});
