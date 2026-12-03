@@ -8,7 +8,7 @@
   <title>Upload Palo Alto config · Project 2026</title>
   <link rel="stylesheet" href="style.css?v=20261130-core-upload-1">
   <link rel="stylesheet" href="pan-upload.css?v=20261203-pa440-usb-1">
-  <script type="module" src="pan-upload-page.mjs?v=20261203-panos-vpn-prefill"></script>
+  <script type="module" src="pan-upload-page.mjs?v=20261203-panos-vpn-background"></script>
 </head>
 <body>
 <main class="upload-app" id="app" data-phase="waiting">
@@ -60,8 +60,8 @@
       <label id="vpnKeyControl" class="panos-method" for="vpnKey" hidden>
         <span>VPN-sleutel voor <code id="vpnKeyGateway"></code></span>
         <input id="vpnKey" type="password" maxlength="255" autocomplete="off" spellcheck="false" aria-describedby="vpnKeyStatus">
-        <small id="vpnKeyStatus" role="status" hidden></small>
       </label>
+      <p id="vpnKeyStatus" class="progress-note" role="status" hidden></p>
 
       <div class="panos-progress">
         <div class="progress-title"><label for="uploadProgress">Upload naar candidate</label><span id="uploadValue">0%</span></div>

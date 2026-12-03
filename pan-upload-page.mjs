@@ -100,7 +100,7 @@ let rackPromptRequested = false;
 let mgtProfile = null;
 let mgtXml = null;
 let downloadingXml = false;
-let vpnPrefill = null;
+let vpnKeyState = null;
 const mgtMode = () => uploadMethod.value === 'mgt';
 const convertXml = () => rackPanel?.panosXML101 && xmlFormat.value === 'pan101';
 const selectedProfile = () => cachedSource?.profiles.find(profile => profile.id === targetVersion.value);
@@ -141,29 +141,31 @@ function showVPNKeyStatus(message = '') {
 }
 
 function clearVPNKey() {
-  vpnPrefill = null;
+  vpnKeyState = null;
   vpnKey.value = '';
   showVPNKeyStatus();
 }
 
 async function prefillVPNKey() {
   const profile = selectedProfile();
-  if (!rackPanel?.readVPNKey || !profile?.vpnGateway || mgtMode() || leaving || vpnPrefill || vpnKey.value) return;
-  const request = vpnPrefill = {};
-  showVPNKeyStatus('VPN-sleutel ophalen…');
-  const key = await rackPanel.readVPNKey(profile.vpnGateway, cachedSource.capturedAt).catch(() => null);
-  if (vpnPrefill !== request) return;
-  vpnPrefill = null;
-  if (!leaving && !mgtMode() && !vpnKey.value) {
-    vpnKey.value = key ?? '';
-    showVPNKeyStatus(key ? 'VPN-sleutel automatisch ingevuld.' : 'Vul de VPN-sleutel zelf in.');
+  if (!profile?.vpnGateway || mgtMode() || leaving || vpnKeyState) return;
+  if (!rackPanel?.readVPNKey) {
+    vpnKeyState = {manual:true};
+    showVPNKeyStatus(rackPanel ? 'Ververs GNS3 en open Upload config opnieuw voor automatisch ophalen.' : '');
+    render();
+    return;
   }
+  const request = vpnKeyState = {};
+  showVPNKeyStatus('VPN-sleutel ophalen…');
+  render();
+  const key = await rackPanel.readVPNKey(profile.vpnGateway, cachedSource.capturedAt).catch(() => null);
+  if (vpnKeyState !== request) return;
+  vpnKeyState = key ? {key} : {manual:true};
+  showVPNKeyStatus(key ? '' : 'Vul de VPN-sleutel zelf in.');
+  render();
 }
 
-vpnKey.oninput = () => {
-  vpnPrefill = null;
-  showVPNKeyStatus();
-};
+vpnKey.oninput = () => showVPNKeyStatus();
 
 function showCachedProfile() {
   const profile = selectedProfile();
@@ -196,6 +198,8 @@ function render() {
   const showMgt = mgtMode();
   const prepared = Boolean(selectedProfile()?.commands?.length);
   const vpnGateway = selectedProfile()?.vpnGateway;
+  const manualVPNKey = Boolean(vpnGateway && vpnKeyState?.manual);
+  const waitingForVPNKey = vpnGateway && !vpnKeyState?.key && !manualVPNKey;
   $('app').dataset.portState = consoleState;
   $('console-state').textContent = states[consoleState];
   $('console-mode').textContent = operation && open ? operation.label : open ? 'Handmatige invoer' : 'Inactief';
@@ -217,10 +221,10 @@ function render() {
     : 'Fysieke firewall nog niet gecontroleerd.';
   $('target-control').hidden = !cachedSource;
   targetVersion.disabled = !cachedSource || operation !== null || leaving;
-  $('vpnKeyControl').hidden = !vpnGateway;
+  $('vpnKeyControl').hidden = !manualVPNKey;
   $('vpnKeyGateway').textContent = vpnGateway ?? '';
-  vpnKey.disabled = !vpnGateway || operation !== null || leaving;
-  $('upload').disabled = !targetKnown || !canCheck || !prepared;
+  vpnKey.disabled = !manualVPNKey || operation !== null || leaving;
+  $('upload').disabled = !targetKnown || !canCheck || !prepared || Boolean(waitingForVPNKey);
   $('stop').hidden = operation === null;
   $('stop').textContent = operation?.label === 'Toestel controleren' ? 'Controle stoppen' : 'Upload stoppen';
   $('panosMethodLabel').hidden = !targetKnown;
@@ -705,13 +709,13 @@ $('upload').onclick = event => {
   if (!profile?.commands?.length) return;
   let commands;
   try {
-    commands = preparePANProfileCommands(profile, vpnKey.value);
+    commands = preparePANProfileCommands(profile, vpnKeyState?.key ?? vpnKey.value);
   } catch (error) {
     status(operationError(error), 'error', 'VPN-sleutel nodig');
     vpnKey.focus();
     return;
   }
-  clearVPNKey();
+  vpnKey.value = '';
   let confirmed = 0;
   progress(0, commands.length);
   status('Console voorbereiden en fysieke firewall controleren…', 'uploading', 'Upload actief');
