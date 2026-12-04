@@ -16,6 +16,7 @@ const emptySharedHeader = /^set shared (?:application|application-group|service|
 const interfaceDependent = /^set (?:deviceconfig system route service|network (?:ike gateway|tunnel (?:ipsec|gre))) /;
 const routerMembership = /^set network virtual-router [\w.-]+ interface /;
 const redistributionProfile = /^set network virtual-router [\w.-]+ protocol redist-profile /;
+const routingPrerequisite = /^set network virtual-router (?:[\w.-]+|"[^"]+") protocol (?:bgp (?:router-id|local-as)|ospf router-id) /;
 const lldpAddress = /^set network profiles lldp-profile [\w.-]+ option-tlvs management-address iplist [\w.-]+ /;
 const lldpAssignment = /^set network interface ethernet \S+ layer3 lldp /;
 const ikeIdType = /^(set network ike gateway [\w.-]+ (?:local|peer)-id) type ipaddr$/;
@@ -76,7 +77,11 @@ function orderSchoolCommands(commands) {
     ...lldpAssignments, ...afterInterfaces);
   const firstRouterCommand = ordered.findIndex(command => command.startsWith('set network virtual-router '));
   if (firstRouterCommand < 0) return null;
-  ordered.splice(firstRouterCommand, 0, ...routerInterfaces, ...redistributionProfiles);
+  const remaining = ordered.splice(firstRouterCommand);
+  // Configcache can list activation before the fields PAN-OS needs to enable routing.
+  ordered.push(...routerInterfaces, ...redistributionProfiles,
+    ...remaining.filter(command => routingPrerequisite.test(command)),
+    ...remaining.filter(command => !routingPrerequisite.test(command)));
   return combineIkeIdentities(ordered);
 }
 
