@@ -122,7 +122,10 @@ export function preparePANProfileCommands({commands, vpnGateway}, key) {
   } catch {
     throw invalid();
   }
-  return commands.toSpliced(position + 1, 0, command);
+  const firstIdentity = commands.findIndex(line => line.startsWith(`${prefix}local-id `) ||
+    line.startsWith(`${prefix}peer-id `));
+  // PAN-OS interprets the ID according to the authentication already set on the gateway.
+  return commands.toSpliced(firstIdentity < 0 ? position + 1 : firstIdentity, 0, command);
 }
 
 export async function preparePANUploadProfiles(commands, deviceName, sourceTrain) {
