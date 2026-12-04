@@ -201,7 +201,7 @@ function select(entry, allowPrevious = false) {
 
   const url = new URL(entry.kind === 'panos' ? './palo-upload.html' : './upload.html', location.href);
   url.searchParams.set('rack', '1');
-  url.searchParams.set('v', entry.kind === 'panos' ? '20261204-panos-mgt-address' : '20261201-cisco-upload-1');
+  url.searchParams.set('v', entry.kind === 'panos' ? '20261204-panos-mgt-confirm' : '20261201-cisco-upload-1');
   if (token.test(launch)) url.searchParams.set('launch', launch);
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');

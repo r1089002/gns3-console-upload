@@ -414,7 +414,7 @@ async function validatePANProfile(exchange, prompt, signal) {
 
 export async function stagePAN(commands, exchange, {
   expectedDevice, requiredTrain, requiredModel, signal, onProgress = () => {},
-  fullProfile = false, onReplace = () => {}, onValidation = () => {},
+  fullProfile = false, validateAfterStage = false, onReplace = () => {}, onValidation = () => {},
 } = {}) {
   if (!Array.isArray(commands) || !commands.length) throw panError('PAN_INPUT', 'Voeg minstens één PAN-OS-set-opdracht toe.');
   const queue = Array.from(commands, (command, index) => checkedCommand(command, index + 1));
@@ -438,10 +438,11 @@ export async function stagePAN(commands, exchange, {
     throw panError('PAN_CANDIDATE', 'Er staan al wijzigingen in de candidate. Bekijk ze in de console.');
   }
   const cleanup = fullProfile ? await planPANReplacement(queue, exchange, prompt, signal) : [];
+  const scripting = fullProfile || validateAfterStage;
   const configurationPrompt = `${prompt.text.slice(0, -1)}#`;
   const apply = async send => {
     const configure = await readCommand(send, 'configure', signal, 'het openen van de configuratiemodus');
-    const entered = (commandBody(configure, 'configure', prompt) ?? (fullProfile ? configure.lines : null))?.join('\n');
+    const entered = (commandBody(configure, 'configure', prompt) ?? (scripting ? configure.lines : null))?.join('\n');
     if (configure.prompt?.text !== configurationPrompt ||
         (entered !== 'Entering configuration mode\n[edit]' && entered !== '[edit]')) {
       throw panError('PAN_CONFIGURE', 'De hoofdmodus voor PAN-OS-configuratie kon niet worden bevestigd.');
@@ -452,18 +453,18 @@ export async function stagePAN(commands, exchange, {
     }
     for (const [index, command] of queue.entries()) {
       const response = await readCommand(send, command, signal, `opdracht ${index + 1} van ${queue.length}`);
-      const body = commandBody(response, command, configure.prompt) ?? (fullProfile ? response.lines : null);
+      const body = commandBody(response, command, configure.prompt) ?? (scripting ? response.lines : null);
       if (response.prompt?.text !== configurationPrompt || body?.join('\n') !== '[edit]') {
         throw panError('PAN_COMMAND', `PAN-OS-opdracht ${index + 1} van ${queue.length} werd niet bevestigd. Controleer de kandidaat in de console.`);
       }
       onProgress(index + 1, queue.length);
       checkAbort(signal);
     }
-    if (fullProfile) {
+    if (scripting) {
       onValidation();
       return {count:queue.length, validated:await validatePANProfile(send, configure.prompt, signal)};
     }
     return {count:queue.length};
   };
-  return fullProfile ? withPANScripting(exchange, prompt, signal, apply) : apply(exchange);
+  return scripting ? withPANScripting(exchange, prompt, signal, apply) : apply(exchange);
 }

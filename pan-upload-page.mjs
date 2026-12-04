@@ -1,7 +1,7 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_PAGER_PROMPT, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261203-panos-overwrite-ready';
+import { PAN_PAGER_PROMPT, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261204-panos-mgt-confirm';
 import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261204-panos-routing-order';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -676,10 +676,14 @@ $('mgtStage').onclick = event => {
         mgtMessage('De firewall of de MGT-instellingen zijn gewijzigd. Controleer MGT opnieuw.', true);
         return;
       }
-      await stagePAN(reviewed.commands, exchange, {
+      const {validated} = await stagePAN(reviewed.commands, exchange, {
         expectedDevice:reviewed.device, requiredModel:CACHE_TARGET_MODEL, requiredTrain:panosTrain(reviewed.device.version), signal,
+        validateAfterStage:true,
+        onValidation: () => { if (!leaving) mgtMessage('De PA-440 valideert de MGT-instellingen…'); },
       });
-      if (!leaving) mgtMessage('MGT staat klaar in de candidate. Valideer de wijzigingen en activeer ze met een handmatige commit. Controleer MGT daarna opnieuw.');
+      if (!leaving) mgtMessage(validated
+        ? 'MGT staat klaar in de candidate en is gevalideerd. Activeer de instellingen met een handmatige commit en controleer MGT opnieuw.'
+        : 'De candidate komt al overeen met de actieve configuratie. Controleer MGT opnieuw.');
     } catch (error) {
       if (!leaving) mgtMessage(signal.aborted ? 'MGT-bewerking gestopt.' : operationError(error), true);
     }
