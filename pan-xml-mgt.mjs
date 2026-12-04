@@ -1,11 +1,17 @@
-const address = '192.168.1.1';
-const laptop = '192.168.1.2';
+const managementAddresses = new Map([
+  ['FW-NY', '192.168.1.1'],
+  ['FW-BRU', '192.168.1.2'],
+]);
+export const MGT_LAPTOP_IP = '192.168.1.10';
 const netmask = '255.255.255.0';
-export const MGT_URL = `https://${address}/`;
 const systemCommand = 'set deviceconfig system';
 const mgtError = () => Object.assign(new Error('De actieve MGT-instellingen konden niet worden bevestigd.'), {code:'PAN_MGT'});
 const child = (parent, name) => Array.from(parent?.children ?? []).find(node => node.tagName === name);
 const value = (parent, name) => child(parent, name)?.textContent.trim();
+
+export function mgtAddressFor(firewall) {
+  return managementAddresses.get(firewall);
+}
 
 function parseXml(text) {
   if (typeof text !== 'string' || /<!\s*(?:DOCTYPE|ENTITY)\b/i.test(text)) return null;
@@ -24,7 +30,7 @@ function permitsLaptop(entry) {
   const ip = ipv4(host);
   if (ip === null || !/^\d{1,2}$/.test(prefix) || Number(prefix) > 32 || extra.length) return false;
   const size = 2 ** (32 - Number(prefix));
-  return Math.floor(ip / size) === Math.floor(ipv4(laptop) / size);
+  return Math.floor(ip / size) === Math.floor(ipv4(MGT_LAPTOP_IP) / size);
 }
 
 function interfaceValue(lines, pattern) {
@@ -33,7 +39,9 @@ function interfaceValue(lines, pattern) {
   return matches[0][1].trim();
 }
 
-export function readMGTProfile({device, interfaceLines, systemXml}) {
+export function readMGTProfile({device, interfaceLines, systemXml}, firewall) {
+  const address = mgtAddressFor(firewall);
+  if (!address) throw mgtError();
   const link = interfaceValue(interfaceLines, /^Runtime link speed\/duplex\/state:\s*[^/]+\/[^/]+\/(up|down)$/i).toLowerCase();
   const ip = interfaceValue(interfaceLines, /^Ip address:\s*(.*)$/i);
   const mask = interfaceValue(interfaceLines, /^Netmask:\s*(.*)$/i);

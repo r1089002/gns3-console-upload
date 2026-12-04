@@ -6,7 +6,7 @@ import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
 import { showCacheVerification } from './cache-verification.mjs?v=20261128-audit-1';
-import { MGT_URL, readMGTProfile } from './pan-xml-mgt.mjs?v=20261201-panos-cache-xml-1';
+import { MGT_LAPTOP_IP, mgtAddressFor, readMGTProfile } from './pan-xml-mgt.mjs?v=20261204-panos-mgt-address';
 
 const $ = id => document.getElementById(id);
 const consoleInput = $('console-input');
@@ -21,7 +21,8 @@ const params = new URLSearchParams(location.search);
 const target = params.get('device');
 const cacheRequested = params.get('source') === 'cache';
 const CACHE_TARGET_MODEL = 'PA-440';
-const targetKnown = target === 'FW-NY' || target === 'FW-BRU';
+const mgtAddress = mgtAddressFor(target);
+const targetKnown = Boolean(mgtAddress);
 const serialAvailable = SERIAL_WRITES_ENABLED && Boolean(navigator.serial) && isSecureContext;
 const cacheDate = new Intl.DateTimeFormat('nl-BE', {dateStyle:'medium', timeStyle:'short', timeZone:'Europe/Brussels'});
 const states = {
@@ -104,7 +105,8 @@ let vpnKeyState = null;
 const mgtMode = () => uploadMethod.value === 'mgt';
 const convertXml = () => rackPanel?.panosXML101 && xmlFormat.value === 'pan101';
 const selectedProfile = () => cachedSource?.profiles.find(profile => profile.id === targetVersion.value);
-$('mgtOpen').href = MGT_URL;
+if (mgtAddress) $('mgtOpen').href = `https://${mgtAddress}/`;
+$('mgtLaptopAddress').textContent = `${MGT_LAPTOP_IP}/24`;
 
 function status(message, phase = 'waiting', label = 'Wacht op console') {
   $('app').dataset.phase = phase;
@@ -648,13 +650,13 @@ $('mgtCheck').onclick = event => {
   setMgtProfile(null, 'Fysieke PA-440 en actieve beheerpoort uitlezen…');
   void runConsole('MGT controleren', async (exchange, signal, prompt) => {
     try {
-      const profile = readMGTProfile(await inspectPANManagement(exchange, prompt, {signal}));
+      const profile = readMGTProfile(await inspectPANManagement(exchange, prompt, {signal}), target);
       if (leaving || signal.aborted || consoleState !== 'open') return;
       checkedDevice = profile.device;
       const ip = profile.ip ? `MGT ${profile.ip}${profile.mask === '255.255.255.0' ? '/24' : ''}` : 'MGT zonder IPv4-adres';
       const link = profile.link === 'up' ? 'actief' : 'down';
       const details = `${ip} · Ethernet-link ${link} · HTTPS ${profile.https ? 'aan' : 'uit'}`;
-      const suffix = profile.laptopAllowed ? '' : ' Het laptopadres 192.168.1.2 valt buiten de toegelaten beheeradressen.';
+      const suffix = profile.laptopAllowed ? '' : ` Het laptopadres ${MGT_LAPTOP_IP} valt buiten de toegelaten beheeradressen.`;
       setMgtProfile(profile, details + suffix, !profile.laptopAllowed);
     } catch (error) {
       if (!leaving) mgtMessage(signal.aborted ? 'MGT-controle gestopt.' : operationError(error), true);
@@ -668,7 +670,7 @@ $('mgtStage').onclick = event => {
   setMgtProfile(null, 'Standaard MGT klaarzetten in de candidate…');
   void runConsole('MGT klaarzetten', async (exchange, signal, prompt) => {
     try {
-      const current = readMGTProfile(await inspectPANManagement(exchange, prompt, {signal}));
+      const current = readMGTProfile(await inspectPANManagement(exchange, prompt, {signal}), target);
       if (current.device.serial !== reviewed.device.serial || current.device.hostname !== reviewed.device.hostname ||
           current.device.version !== reviewed.device.version || current.commands.join('\n') !== reviewed.commands.join('\n')) {
         mgtMessage('De firewall of de MGT-instellingen zijn gewijzigd. Controleer MGT opnieuw.', true);

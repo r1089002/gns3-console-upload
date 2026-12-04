@@ -77,8 +77,8 @@ De overdracht stopt bij een fout en de status vermeldt de betrokken stap bij ont
 ### XML via MGT op de PA-440
 
 1. Open **Upload config** vanuit GNS3 en kies **XML via MGT · PA-440**. **Download XML uit Configcache** bewaart de laatste beschikbare kopie op je computer. De status toont de opnamedatum, XML-versie en verificatie van de opslag.
-2. Gebruik **MGT controleren via USB** om firmware, beheer-IP, HTTPS en Ethernet-link te vergelijken. Als instellingen ontbreken, kan **Standaard MGT klaarzetten** ze in een schone candidate plaatsen. Activeer ze na een handmatige validatie en commit.
-3. Sluit een Ethernetkabel rechtstreeks aan op **MGT** en gebruik `192.168.1.2/24` op de bekabelde adapter. Een PA-440 met PAN-OS 10.1 vraagt een 10.1-doelbestand als Configcache XML-schema 11.2 levert.
+2. Gebruik **MGT controleren via USB** om firmware, beheer-IP, HTTPS en Ethernet-link te vergelijken. **Standaard MGT klaarzetten** zet de ontbrekende instellingen in een schone candidate. Het statische adres is `192.168.1.1/24` voor FW-NY en `192.168.1.2/24` voor FW-BRU. Activeer de instellingen na een handmatige validatie en commit.
+3. Sluit een Ethernetkabel rechtstreeks aan op **MGT** en gebruik `192.168.1.10/24` op de bekabelde adapter. Een PA-440 met PAN-OS 10.1 vraagt een 10.1-doelbestand als Configcache XML-schema 11.2 levert.
 4. Gebruik op de PA-440 **Device → Setup → Operations**, **Import named config snapshot** en **Load named configuration snapshot**. Valideer de candidate in PAN-OS. [PAN-OS Operations](https://docs.paloaltonetworks.com/ngfw/help/10-1/device/device-setup-operations)
 
 De ingelogde GNS3-pagina controleert de XML-structuur en de toestelnaam en downloadt het bestand lokaal. De uploadpagina ontvangt controlemetadata. Bewaar de XML privé, want die kan gevoelige configuratie bevatten.
