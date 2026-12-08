@@ -1,6 +1,8 @@
 import {compactParkingRanges} from './ios-parking-ranges.mjs?v=20261130-1';
+import {makeSwitchAdminExplicit} from './ios-switch-admin.mjs?v=20261208-1';
 
 const FAST_ETHERNET = /^interface[ \t]+(?:FastEthernet|Fa)0\/([1-9]|1\d|2[0-4])[ \t]*$/i;
+const GIGABIT_ETHERNET = /^interface[ \t]+(?:GigabitEthernet|Gi)0\/([12])[ \t]*$/i;
 const BANNER = /^banner[ \t]+\S+[ \t]+(\^[A-Za-z@\[\\\]^_?]|.)(.*)$/i;
 const PREAMBLE = /^(?:\s*!.*|\s*(?:Building configuration\.\.\.|Current configuration\s*:\s*\d+ bytes|show running-config)\s*)$/;
 const SELF_SIGNED_PKI = /^crypto[ \t]+pki[ \t]+(trustpoint|certificate[ \t]+chain)[ \t]+(TP-self-signed-\d+)[ \t]*$/i;
@@ -226,6 +228,8 @@ function compactAccessParking(config, changes, hostname) {
 
   const stanzas = splitStanzas(config);
   const ports = new Map();
+  const gigabit = new Set();
+  const interfaces = [];
   let index = 0;
   for (const stanza of stanzas) {
     const header = stanza[0].line;
@@ -234,15 +238,25 @@ function compactAccessParking(config, changes, hostname) {
     if (match) {
       const port = Number(match[1]);
       if (ports.has(port)) return original;
-      ports.set(port, {port, index});
+      const entry = {port,index,name:`FastEthernet0/${port}`};
+      ports.set(port,entry);
+      interfaces.push(entry);
+    }
+    const uplink = GIGABIT_ETHERNET.exec(header);
+    if (uplink) {
+      if (gigabit.has(uplink[1])) return original;
+      gigabit.add(uplink[1]);
+      interfaces.push({index,name:`GigabitEthernet0/${uplink[1]}`});
     }
     index += stanza.length;
   }
 
   const lines = stanzas.flatMap(stanza => stanza.map(({line}) => line));
+  const interfaceAdmin = ports.size === 24 ? makeSwitchAdminExplicit(lines,interfaces) : undefined;
   const parkingRanges = compactParkingRanges(lines, ports.values(), 'FastEthernet0/');
   const newline = stanzas[0][0].newline || '\n';
-  return parkingRanges.length ? {config:lines.join(newline), changes, parkingRanges} : original;
+  if (!interfaceAdmin && !parkingRanges.length) return original;
+  return {config:lines.join(newline), changes, parkingRanges, ...(interfaceAdmin ? {interfaceAdmin} : {})};
 }
 
 export function prepareCatalyst2960(rawConfig, {compactRanges = false, legacyAcls} = {}) {

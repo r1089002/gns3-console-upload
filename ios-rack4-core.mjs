@@ -1,4 +1,5 @@
 import {compactParkingRanges} from './ios-parking-ranges.mjs?v=20261130-1';
+import {makeSwitchAdminExplicit} from './ios-switch-admin.mjs?v=20261208-1';
 
 const CORES = new Set(['SW-BRU-CORE1', 'SW-BRU-CORE2']);
 const SOURCE_PORT = /^(?:GigabitEthernet|Gi)0\/0\/(\d+)$/i;
@@ -88,7 +89,7 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
   const omittedEmptySections = [];
   const hostnames = [];
   const interfaces = new Map();
-  const physicalPorts = [];
+  const ports = [];
   const converted = lines.map((line, index) => {
     if (banner) {
       if (line.includes(banner)) banner = null;
@@ -125,7 +126,7 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
         if (interfaces.has(port)) throw Error('Rack 4 weigert dubbele interfaceblokken in de R5-bron.');
         current = {port, commands:[]};
         interfaces.set(port, current.commands);
-        if (Number.isInteger(port)) physicalPorts.push({port,index});
+        ports.push({port,index,name:port === PO1 ? PO1 : targetPort(source,member)});
       }
     } else if (/^\S/.test(line)) {
       current = null;
@@ -162,6 +163,8 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
     throw Error('Rack 4 vereist de actuele configuratie van SW-BRU-CORE1 of SW-BRU-CORE2.');
   }
   validateLayout(interfaces);
+  const interfaceAdmin = makeSwitchAdminExplicit(converted,ports);
+  const physicalPorts = ports.filter(({port}) => Number.isInteger(port));
   const parkingRanges = catalyst3750X48P ? compactParkingRanges(converted, physicalPorts, `GigabitEthernet${member}/0/`) : [];
-  return {config:converted.join('\n'), negotiationChanges, omittedEmptySections, omittedNoIPv6Cef, parkingRanges};
+  return {config:converted.join('\n'), negotiationChanges, omittedEmptySections, omittedNoIPv6Cef, parkingRanges, interfaceAdmin};
 }

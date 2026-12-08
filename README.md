@@ -38,6 +38,8 @@ Staat de losse regel `ip cef` in de Rack 4-bron, dan vraagt de uploader met `sho
 
 Bij een via de console bevestigde WS-C3750X-48P zet de uploader `negotiation auto` op de fysieke koperpoorten om naar `speed auto` en `duplex auto`.
 
+Het Rack 4-profiel en het Catalyst 2960-profiel voor een volledige 24Fa-snapshot maken de administratieve stand van de opgenomen switchinterfaces expliciet. De uploader leest die stand op het fysieke toestel terug. Bij een afwijkende of ontbrekende poortstatus stopt hij vóór eventuele opslag. Na een gekozen opslagopdracht leest hij ook de opgeslagen poortstand terug.
+
 Bij een geslaagde overdracht of een IOS-weigering blijft de verbinding open voor handmatige controle. Op de losse Cisco-pagina open je voor een nieuwe overdracht opnieuw **Upload config** vanuit GNS3. **Verbreken** sluit de verbinding. **Upload stoppen**, een I/O-time-out of verlies van de poort sluit de verbinding en bewaakt de vrijgave.
 
 **Opslagopdrachten uit de config filteren** staat standaard aangevinkt. Uitvinken neemt `write memory` en `copy running-config startup-config` mee als deze in de opgehaalde bron staan. De uploader voert ze na `end` uit, zodat de fysieke switch de configuratie ook voor een herstart bewaart. Andere opslagvarianten blijven gefilterd.
@@ -85,7 +87,7 @@ De ingelogde GNS3-pagina controleert de XML-structuur en de toestelnaam en downl
 
 ## Voortgang
 
-Ophalen toont een onbepaalde balk zolang de exporter de switch uitleest; daarna 100% wanneer de volledige config ontvangen en gevalideerd is. Er wordt geen percentage verzonnen. Upload toont het aandeel door IOS beantwoorde opdrachten, inclusief configure terminal/end. Dit is geen onafhankelijke inhoudelijke validatie van de fysieke switchconfig.
+Ophalen toont een onbepaalde balk zolang de exporter de switch uitleest en daarna 100% wanneer de volledige config ontvangen en gevalideerd is. Upload toont het aandeel door IOS beantwoorde opdrachten, inclusief `configure terminal` en `end`. Bij een upload met poortcontrole verschijnt 100% na bevestiging van de administratieve poortstand. Een link zonder actieve tegenpoort kan daarbij `down` blijven.
 
 ## Gegevens en hosting
 

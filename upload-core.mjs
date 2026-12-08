@@ -1,3 +1,5 @@
+import {shortIOSPort} from './ios-switch-admin.mjs?v=20261208-1';
+
 const EXEC_COMMANDS=['write','copy','save','erase','reload','format','delete','configure','do'];
 const BANNER_DELIMITERS=['#','%','~','|','$','@'];
 const BOOT_MARKER=/^boot-(?:start|end)-marker[ \t]*$/i;
@@ -24,6 +26,9 @@ const SNMP_PROFILE_SHOW='show running-config | include ^snmp-server (view|group|
 const SNMP_ACL_SHOW='show run | section ^'+SNMP_ACL+'$';
 const SNMP_MANAGER='snmp-server manager';
 const SNMP_MANAGER_SHOW='show running-config | include ^'+SNMP_MANAGER+'$';
+const SWITCH_ADMIN_RUNNING='show ip interface brief';
+// Keep the command and prompt within the default 80-column IOS console.
+const SWITCH_ADMIN_STARTUP='sh start | i ^ver|^int|^!$|^ shutdown$|^ no shutdown$|^end$';
 const SNMP_ENGINE=/^(?:no[ \t]+)?snmp-server[ \t]+engineid[ \t]+local(?:[ \t]|$)/i;
 const SNMP_GROUP_DECLARATION=/^snmp-server[ \t]+group[ \t]+zbx2026(?:[ \t]|$)/i;
 const SNMP_CONFLICT=/^(?:snmp-server[ \t]+user[ \t]+zbx2026|no[ \t]+(?:snmp-server|ip[ \t]+access-list[ \t]+standard[ \t]+snmp_zabbix))(?:[ \t]|$)/i;
@@ -84,6 +89,42 @@ async function readIOSLines(exchange,prompt,command,message,options){
  const echo=lines.shift();
  if(echo!==command&&!(echo?.startsWith(prompt)&&echo.slice(prompt.length).trimStart()===command))throw Error(message);
  return lines;
+}
+
+async function verifySwitchAdmin(exchange,prompt,expected,startup){
+ const context=startup?'in de startup-config':'op het fysieke toestel';
+ const command=startup?SWITCH_ADMIN_STARTUP:SWITCH_ADMIN_RUNNING;
+ const message=`IOS kon de poortstand ${context} niet volledig bevestigen.`;
+ const lines=await readIOSLines(exchange,prompt,command,message,{pagedRead:true});
+ if(lines.some(line=>line.startsWith('%')&&!IOS_SYSLOG.test(line))||
+    (startup&&(lines.at(-1)!=='end'||!lines.some(line=>/^version\s+\S/.test(line)))))throw Error(message);
+ const observed=new Map();
+ const record=(name,state)=>{observed.set(name,observed.has(name)?null:state);};
+ if(startup){
+  let port;
+  for(const line of lines){
+   const header=/^interface\s+(\S+)$/.exec(line);
+   if(header){
+    port=shortIOSPort(header[1]);
+    record(port,true);
+   }else if(line==='!'||line==='end'){
+    port=undefined;
+   }else if(port&&observed.get(port)!==null&&/^(?:no )?shutdown$/.test(line)){
+    observed.set(port,line!=='shutdown');
+   }
+  }
+ }else{
+  for(const line of lines){
+   const row=/^(\S+)\s+(?:unassigned|\d+(?:\.\d+){3})\s+(?:YES|NO)\s+\S+\s+(administratively\s+down|up|down)\s+(?:up|down)$/i.exec(line);
+   if(row)record(shortIOSPort(row[1]),!/^administratively/i.test(row[2]));
+  }
+ }
+ const mismatches=expected.filter(([name,enabled])=>observed.get(name)!==enabled);
+ if(mismatches.length){
+  const ports=mismatches.slice(0,6).map(([name])=>name).join(', ');
+  const remaining=mismatches.length>6?` en ${mismatches.length-6} andere`:'';
+  throw Error(`Afwijkende of ontbrekende poortstand ${context} bij ${ports}${remaining}.`);
+ }
 }
 
 async function readSNMPUser(exchange,prompt){
@@ -305,7 +346,7 @@ export function prepareRunning(raw,{excludeNoIpRouting=false,excludeVirtualSNMPE
   noIpRoutingCount:noIpRoutingCommands.size,snmpEngineIdCount:snmpEngineIdCommands.size,bytes:new TextEncoder().encode(raw).byteLength,
  };
 }
-export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,snmpProfile,snmpOnly=false,onProgress=()=>{},onSNMPRecovery,onSNMPVerified}={}){
+export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,snmpProfile,snmpOnly=false,onProgress=()=>{},onSNMPRecovery,onSNMPVerified,onInterfaceAdminCheck}={}){
  const saveRequested=includeSaveCommands===true&&!snmpOnly;
  const configCommands=saveRequested?(plan?.commandsWithSaves??plan?.commands):plan?.commands;
  const commands=Array.isArray(configCommands)?configCommands.filter(line=>!snmpProfile||!SNMP_ENGINE.test(line)):[];
@@ -318,6 +359,7 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
  if(!Array.isArray(saves)||!saves.every(command=>SUPPORTED_SAVE_COMMANDS.has(command)))throw Error('De upload bevat een onbekende opslagopdracht.');
  const saveCommands=[...saves];
  const send=snmpOnly?[]:['configure terminal',...commands];
+ const expectedAdmin=snmpOnly?[]:Object.entries(plan.interfaceAdmin??{}).map(([name,enabled])=>[shortIOSPort(name),enabled]);
  let count=0;const check=()=>{if(signal?.aborted)throw Error(`Afgebroken na ${count} opdrachten. Eerdere regels kunnen al actief zijn.`);};
  check();
  const initial=await exchange('\r');
@@ -415,6 +457,13 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
   }
   onSNMPVerified?.({username:SNMP_USER,created:addUser});
  }
+ if(expectedAdmin.length){
+  check();
+  if(tail!==plan.hostname+'#')throw Error('De ingestelde hostname kon niet worden bevestigd voor de poortcontrole.');
+  onInterfaceAdminCheck?.({startup:false});
+  await verifySwitchAdmin(exchange,tail,expectedAdmin,false);
+  check();
+ }
  for(const command of saveCommands){
   check();
   const isCopy=command===COPY_TO_STARTUP;
@@ -434,6 +483,16 @@ export async function sendIOS(plan,exchange,{signal,includeSaveCommands=false,sn
   }
   count++;onProgress(count,total);
  }
- return {count,saved:saveCommands.length>0,...(snmpProfile?{snmpProfile:addUser?'configured':'existing'}:{})};
+ if(expectedAdmin.length&&saveCommands.length){
+  check();
+  onInterfaceAdminCheck?.({startup:true});
+  await verifySwitchAdmin(exchange,tail,expectedAdmin,true);
+  check();
+ }
+ return {
+  count,saved:saveCommands.length>0,
+  ...(snmpProfile?{snmpProfile:addUser?'configured':'existing'}:{}),
+  ...(expectedAdmin.length?{verifiedInterfaces:expectedAdmin.length}:{})
+ };
 }
 export function receiver(origin,source,job){let used=false;return event=>{const d=event.data;if(used||!source||event.source!==source||event.origin!==origin||d?.version!==1||d.type!=='running'||d.job!==job||typeof d.name!=='string'||d.name.length>100)return null;const plan=prepareRunning(d.config);used=true;return {...plan,rawConfig:d.config,name:d.name,prepared:d.prepared===true};};}
