@@ -1,7 +1,7 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261210-auto-pan-commit';
+import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261211-pa220-uploader';
 import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261204-panos-routing-order';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -9,6 +9,7 @@ import { showCacheVerification } from './cache-verification.mjs?v=20261128-audit
 import { MGT_LAPTOP_IP, mgtAddressFor, readMGTProfile } from './pan-xml-mgt.mjs?v=20261204-panos-mgt-address';
 
 const $ = id => document.getElementById(id);
+const isPA220 = document.documentElement.dataset.firewallModel === 'PA-220';
 const consoleInput = $('console-input');
 const consoleOutput = $('console-output');
 const panosCommands = $('panosCommands');
@@ -115,7 +116,7 @@ let mgtProfile = null;
 let mgtXml = null;
 let downloadingXml = false;
 let vpnKeyState = null;
-const mgtMode = () => uploadMethod.value === 'mgt';
+const mgtMode = () => !isPA220 && uploadMethod.value === 'mgt';
 const convertXml = () => rackPanel?.panosXML101 && xmlFormat.value === 'pan101';
 const selectedProfile = () => cachedSource?.profiles.find(profile => profile.id === targetVersion.value);
 if (mgtAddress) $('mgtOpen').href = `https://${mgtAddress}/`;
@@ -237,7 +238,8 @@ function render() {
   $('console-more').hidden = !manual || !transcript.more || transcript.mode === 'upload';
   $('checkDevice').hidden = showMgt;
   $('checkDevice').disabled = !canCheck;
-  $('clearConfig').disabled = $('buildCleanConfig').disabled = !canCheck || downloadingXml;
+  $('clearConfig').disabled = !canCheck || downloadingXml;
+  $('buildCleanConfig').disabled = isPA220 || !canCheck || downloadingXml;
   const clearingConfig = operation?.label === clearConfigLabel || operation?.label === buildCleanConfigLabel;
   $('clearConfigStop').hidden = !clearingConfig;
   $('physicalDevice').textContent = checkedDevice
@@ -255,7 +257,7 @@ function render() {
   upload.disabled = !targetKnown || !canCheck || !prepared || Boolean(waitingForVPNKey);
   $('stop').hidden = operation === null || clearingConfig;
   $('stop').textContent = operation?.label === 'Toestel controleren' ? 'Controle stoppen' : 'Upload stoppen';
-  $('panosMethodLabel').hidden = !targetKnown;
+  $('panosMethodLabel').hidden = isPA220 || !targetKnown;
   uploadMethod.disabled = operation !== null || downloadingXml || leaving;
   $('serialIntro').hidden = showMgt;
   $('mgtIntro').hidden = !showMgt;
@@ -728,7 +730,7 @@ $('checkDevice').onclick = event => {
   void runConsole('Toestel controleren', async (exchange, signal, prompt) => {
     try {
       await preparePANConsole(exchange, prompt, {signal});
-      const identity = await identifyPAN(exchange, { signal });
+      const identity = await identifyPAN(exchange, {signal, identityPrompt:isPA220 ? prompt : undefined});
       if (leaving || signal.aborted || consoleState !== 'open') return;
       checkedDevice = identity;
       if (targetKnown) status('Vergelijk de fysieke gegevens met het gekozen GNS3-toestel.', 'ready', 'Toestel gecontroleerd');
@@ -773,7 +775,8 @@ function runCleanConfig(event, build) {
     let committing = false;
     try {
       await preparePANConsole(exchange, prompt, {signal});
-      const expectedDevice = await identifyPAN(exchange, {signal});
+      const identityPrompt = isPA220 ? prompt : undefined;
+      const expectedDevice = await identifyPAN(exchange, {signal, identityPrompt});
       if (leaving || signal.aborted || consoleState !== 'open') return;
       if (expectedDevice.hostname.toLowerCase() !== panPrompt(prompt)?.hostname.toLowerCase() ||
           (rackPanel && !rackPanel.allowsHostname(expectedDevice.hostname))) {
@@ -801,7 +804,7 @@ function runCleanConfig(event, build) {
           message('Validatie geslaagd. Wachten op het resultaat van de commitjob…');
         }
       };
-      const options = {expectedDevice, signal, onStage, canCommit:() => confirmed && !signal.aborted};
+      const options = {expectedDevice, identityPrompt, signal, onStage, canCommit:() => confirmed && !signal.aborted};
       const {name = PAN_CLEAN_SNAPSHOT, jobId, operationalPrompt} = await (build ? buildPANCleanConfig : clearPANConfig)(exchange, options);
       if (leaving) return;
       if (operationalPrompt) {
@@ -844,7 +847,8 @@ $('upload').onclick = event => {
   void runConsole('Upload actief', async (exchange, signal, prompt) => {
     try {
       await preparePANConsole(exchange, prompt, {signal});
-      const expectedDevice = checkedBeforeUpload ?? await identifyPAN(exchange, {signal});
+      const identityPrompt = isPA220 ? prompt : undefined;
+      const expectedDevice = checkedBeforeUpload ?? await identifyPAN(exchange, {signal, identityPrompt});
       if (leaving || signal.aborted || consoleState !== 'open') return;
       if (rackPanel && (!rackPanel.allowsHostname(expectedDevice.hostname) ||
         expectedDevice.hostname.toLowerCase() !== panPrompt(prompt)?.hostname.toLowerCase())) {
@@ -857,7 +861,7 @@ $('upload').onclick = event => {
           {code:'PAN_MODEL'});
       }
       const result = await stagePAN(commands, exchange, {
-        expectedDevice, requiredTrain:profile.train, requiredModel:actualModel, signal,
+        expectedDevice, identityPrompt, requiredTrain:profile.train, requiredModel:actualModel, signal,
         fullProfile:profile.id !== 'native',
         commitAfterStage, canCommit:() => !blockCommit.checked,
         onReplace() {
@@ -930,7 +934,12 @@ async function applyCacheSource(data) {
       throw Error('Ongeldige bronmetadata');
     }
     const commands = preparePAN(data.config);
-    const profiles = await preparePANUploadProfiles(commands, target, train);
+    let profiles = await preparePANUploadProfiles(commands, target, train);
+    if (isPA220) {
+      profiles = profiles.filter(profile => profile.models.includes('PA-220')).map(profile => ({
+        ...profile, models:['PA-220'], label:`PAN-OS ${profile.train} · PA-220`,
+      }));
+    }
     if (leaving) return;
     const label = `Configcache van ${cacheDate.format(captured)} · PAN-OS ${data.panosVersion}` +
       (data.skipped ? ` · ${data.skipped} onderdelen overgeslagen` : '');
@@ -939,7 +948,8 @@ async function applyCacheSource(data) {
     showCacheVerification($('cache-verification'), data.verification, true);
     $('cacheSource').hidden = false;
     targetVersion.replaceChildren(...profiles.map(profile => new Option(profile.label, profile.id)));
-    targetVersion.value = profiles.find(profile => profile.id === 'pan101' && profile.commands?.length)?.id ?? 'native';
+    targetVersion.value = isPA220 ? 'pan102'
+      : profiles.find(profile => profile.id === 'pan101' && profile.commands?.length)?.id ?? 'native';
     showCachedProfile();
   } catch {
     if (!leaving) status('GNS3 gaf geen geldige PAN-OS-verzendlijst door.', 'error', 'Bron geweigerd');

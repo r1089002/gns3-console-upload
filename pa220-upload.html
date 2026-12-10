@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="nl" data-firewall-model="PA-220">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>PA220 uploader · Project 2026</title>
+  <link rel="stylesheet" href="style.css?v=20261130-core-upload-1">
+  <link rel="stylesheet" href="pan-upload.css?v=20261210-pan-shortcuts">
+  <script type="module" src="pan-upload-page.mjs?v=20261211-pa220-uploader"></script>
+</head>
+<body>
+<main class="upload-app" id="app" data-phase="waiting">
+  <header class="app-header">
+    <div class="app-brand"><span class="brand-icon" aria-hidden="true">⇧</span><span>PROJECT 2026<small>GNS3 · USB-CONSOLE</small></span></div>
+    <span class="connection-pill"><span></span> Config blijft in je browser</span>
+  </header>
+
+  <section class="page-heading">
+    <h1>PA220 uploader</h1>
+    <p id="serialIntro" class="intro">Zet voorbereide PAN-OS <code>set</code>-opdrachten via USB-console in de candidate-configuratie.</p>
+    <p id="mgtIntro" class="intro" hidden>Download de opgeslagen XML uit Configcache. Controleer de PA-440 via USB voordat je het bestand via de beheerpoort laadt.</p>
+  </section>
+
+  <ol class="stepper" aria-label="Voortgang">
+    <li id="step-connect" aria-current="step">Verbinden</li>
+    <li id="step-check">Toestel controleren</li>
+    <li id="step-prepare">Regels bekijken</li>
+    <li id="step-upload">Uploaden</li>
+  </ol>
+
+  <div class="transfer-layout">
+    <section class="transfer-card panos-transfer" aria-labelledby="targetDevice">
+      <div class="card-heading panos-heading">
+        <h2 id="targetDevice">Geen firewall geselecteerd</h2>
+        <span id="phase-badge" class="phase-badge">Wacht op console</span>
+      </div>
+      <label id="panosMethodLabel" hidden class="panos-method" for="panosMethod">Uploadprofiel
+        <select id="panosMethod" autocomplete="off">
+          <option value="serial">Set-opdrachten via USB</option>
+        </select>
+      </label>
+      <div class="save-control">
+        <label class="save-option"><input id="block-commit" type="checkbox" autocomplete="off"> Commit blokkeren</label>
+      </div>
+      <div id="serialTransfer">
+      <div id="cacheSource" class="panos-source" role="status" hidden>
+        <span id="cache-label"></span>
+        <strong id="target-profile"></strong>
+        <span id="cache-verification" class="cache-verification" hidden></span>
+      </div>
+      <div id="target-control" hidden>
+        <label class="panos-method" for="panosTarget">PAN-OS-doelversie
+          <select id="panosTarget" autocomplete="off" aria-describedby="panosTargetNote" disabled></select>
+        </label>
+        <p id="panosTargetNote" class="progress-note" role="status" hidden></p>
+      </div>
+      <label id="vpnKeyControl" class="panos-method" for="vpnKey" hidden>
+        <span>VPN-sleutel voor <code id="vpnKeyGateway"></code></span>
+        <input id="vpnKey" type="password" maxlength="255" autocomplete="off" spellcheck="false" aria-describedby="vpnKeyStatus">
+      </label>
+      <p id="vpnKeyStatus" class="progress-note" role="status" hidden></p>
+
+      <div class="panos-progress">
+        <div class="progress-title"><label for="uploadProgress">Upload naar candidate</label><span id="uploadValue">0%</span></div>
+        <progress id="uploadProgress" max="100" value="0"></progress>
+        <p id="uploadStatus" class="console-message" role="status">Controleer het toestel en bekijk de voorbereide regels.</p>
+        <div class="actions">
+          <button id="upload" type="button" aria-describedby="uploadStatus cache-verification candidateUploadHelp" disabled>Uploaden en activeren</button>
+          <button id="stop" class="secondary danger" type="button" hidden>Upload stoppen</button>
+        </div>
+        <p id="candidateUploadHelp" class="progress-note" hidden>De uploader vervangt de bestaande kandidaat. Hij bouwt de netwerkconfiguratie, beleidsregels en projectobjecten opnieuw op en valideert het resultaat.</p>
+      </div>
+
+      <p id="configCount" class="progress-note panos-count" role="status">Nog geen opdrachten klaargezet.</p>
+      <details id="previewDetails" class="panos-disclosure" hidden>
+        <summary>Configuratie bekijken</summary>
+        <pre id="configPreview" tabindex="0" aria-label="Klaargezette PAN-OS-opdrachten" hidden></pre>
+      </details>
+      </div>
+      <div id="mgtTransfer" hidden>
+        <p id="mgtReadout" class="console-message" role="status">Verbind de USB-console en druk op Enter voor de prompt.</p>
+        <div class="actions panos-mgt-actions">
+          <button id="mgtCheck" type="button" disabled>MGT controleren via USB</button>
+          <button id="mgtStop" class="secondary danger" type="button" hidden>Bewerking stoppen</button>
+        </div>
+        <div id="mgtChanges" class="panos-mgt-section" hidden>
+          <pre id="mgtPlan" aria-label="MGT-opdrachten"></pre>
+          <button id="mgtStage" type="button" class="secondary" disabled>Standaard MGT klaarzetten</button>
+          <p class="progress-note">Verbind MGT rechtstreeks met je laptop. Activeer de instellingen na controle met een handmatige commit.</p>
+        </div>
+        <div id="mgtNetwork" class="panos-mgt-section" hidden>
+          <p class="progress-note">Verbind je Ethernet-adapter rechtstreeks met MGT en gebruik <code id="mgtLaptopAddress"></code> op die adapter.</p>
+          <a id="mgtOpen" target="_blank" rel="noopener noreferrer" hidden>Open de PA-440</a>
+        </div>
+        <div class="panos-mgt-section">
+          <label id="mgtXmlFormatLabel" class="panos-method" for="mgtXmlFormat" hidden>XML-doelversie
+            <select id="mgtXmlFormat" autocomplete="off">
+              <option value="pan101">PAN-OS 10.1 · PA-440</option>
+              <option value="original">Oorspronkelijke XML uit Configcache</option>
+            </select>
+          </label>
+          <button id="mgtDownload" type="button" aria-describedby="mgtXmlStatus" disabled>Download XML uit Configcache</button>
+          <p id="mgtXmlStatus" class="console-message" role="status">Open Upload config vanuit GNS3 voor de XML-download.</p>
+          <p id="mgtXmlVerification" class="cache-verification" hidden></p>
+          <p id="mgtXmlCheck" class="progress-note" role="status" hidden></p>
+          <p id="mgtImportHelp" class="progress-note" hidden>Open <strong>Device → Setup → Operations</strong>. Importeer het bestand. Sla eventuele open wijzigingen op als snapshot vóór je de XML laadt in de candidate. Valideer de wijzigingen.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="console-panel" aria-labelledby="console-title">
+      <div class="console-heading">
+        <h2 id="console-title">Fysieke console</h2>
+        <span id="console-state" class="console-state">Niet verbonden</span>
+      </div>
+      <div class="console-connection">
+        <label for="baud">Consolesnelheid
+          <select id="baud"><option value="9600">9600 baud</option><option value="115200">115200 baud</option></select>
+        </label>
+        <button id="console-connect" class="secondary" type="button" disabled>Verbinden</button>
+      </div>
+      <div class="panos-identity">
+        <p id="physicalDevice" role="status">Fysieke firewall nog niet gecontroleerd.</p>
+        <button id="checkDevice" class="secondary" type="button" disabled>Toestel controleren</button>
+      </div>
+      <div class="console-terminal">
+        <div class="console-terminal-header"><span>USB-console</span><span id="console-mode">Inactief</span></div>
+        <pre id="console-output" role="region" aria-label="Console-uitvoer" tabindex="0"></pre>
+        <form id="console-form" class="console-command" aria-label="Console-invoer versturen">
+          <span id="console-prompt" class="console-prompt">—</span>
+          <label class="visually-hidden" for="console-input">Console-invoer</label>
+          <input id="console-input" type="text" aria-describedby="console-prompt console-mode" placeholder="Commando of reactie" autocomplete="off" autocapitalize="off" spellcheck="false" disabled>
+          <button id="console-enter" type="submit" disabled>Enter</button>
+        </form>
+      </div>
+      <div class="console-shortcuts">
+        <button id="console-more" class="secondary" type="button" hidden>Volgende pagina (spatie)</button>
+        <button id="console-interrupt" class="secondary" type="button" aria-label="Opdracht onderbreken (Ctrl+C)" disabled>Ctrl+C</button>
+        <button id="clearConfig" class="secondary danger" type="button" aria-describedby="clearConfigStatus" disabled>Clear config</button>
+        <button id="buildCleanConfig" hidden class="secondary" type="button" aria-describedby="clearConfigStatus" disabled>Maak blanco XML</button>
+        <button id="clearConfigStop" class="secondary danger" type="button" hidden>Bewerking stoppen</button>
+      </div>
+      <p id="console-message" class="console-message" role="status">Sluit de USB-consolekabel aan, sluit PuTTY en klik op Verbinden.</p>
+      <p id="clearConfigStatus" class="console-message" role="status">Bevestig het toestel om een schone snapshot te maken of te laden en te activeren.</p>
+      <details id="panosCommands" class="panos-disclosure">
+        <summary>PAN-OS-commando’s</summary>
+        <p class="progress-note panos-command-hint">Een klik verstuurt het commando meteen naar de firewall.</p>
+        <div class="panos-command-shortcuts">
+          <button class="secondary" type="button" data-pan-mode="operational" data-pan-command="configure" disabled>configure</button>
+          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="load config from ?" disabled>load config from ?</button>
+          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="load config from Clean-Install-Configuration.xml" disabled>load config from Clean-Install-Configuration.xml</button>
+          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="show deviceconfig system" disabled>show deviceconfig system</button>
+          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="show network interface ethernet" disabled>show network interface ethernet</button>
+          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="validate full" disabled>validate full</button>
+          <button id="panJobsShortcut" class="secondary" type="button" data-pan-command="show jobs all" disabled>show jobs all</button>
+          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="commit" disabled>commit</button>
+        </div>
+      </details>
+      <dialog id="clearConfigConfirm" aria-labelledby="clearConfigTitle" aria-describedby="clearConfigTarget clearConfigEffect">
+        <h2 id="clearConfigTitle">Clear config uitvoeren?</h2>
+        <p id="clearConfigTarget"></p>
+        <p id="clearConfigEffect">Dit vervangt de kandidaat door <code>Clean-Install-Configuration</code> en activeert die na validatie. De actieve configuratie kan verloren gaan en netwerkverkeer kan worden onderbroken.</p>
+        <form class="actions" method="dialog">
+          <button class="secondary" type="submit" value="cancel" autofocus>Annuleren</button>
+          <button id="clearConfigSubmit" class="danger" type="submit" value="clear">Laden en activeren</button>
+        </form>
+      </dialog>
+    </section>
+  </div>
+  <footer class="upload-footer"><span>Alleen de statische pagina wordt door GitHub gehost.</span></footer>
+</main>
+</body>
+</html>

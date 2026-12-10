@@ -78,6 +78,23 @@ body { margin: 0; }
 
 .rack-device:disabled { cursor: wait; }
 
+#rack-firewall-profile {
+  font-size: 13px;
+  color: #435972;
+}
+
+#rackFirewallUploader {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  font: inherit;
+  color: #14283d;
+  background: #fff;
+  border: 1px solid #aac0d4;
+  border-radius: 6px;
+}
+
 #rack-status {
   margin: 6px 0 0;
   color: #435972;

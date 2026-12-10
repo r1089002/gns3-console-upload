@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Upload config · Project 2026 - 24Fa</title>
-  <link rel="stylesheet" href="rack-upload.css?v=20261128-1">
-  <script type="module" src="rack-upload.mjs?v=20261210-auto-pan-commit"></script>
+  <link rel="stylesheet" href="rack-upload.css?v=20261211-pa220-uploader">
+  <script type="module" src="rack-upload.mjs?v=20261211-pa220-uploader"></script>
 </head>
 <body>
   <main class="rack-layout">
@@ -19,6 +19,12 @@
           <div id="rack-devices" role="group" aria-label="Uploadbaar racktoestel kiezen"></div>
         </div>
       </div>
+      <label id="rack-firewall-profile" hidden>Fysieke firewall
+        <select id="rackFirewallUploader" autocomplete="off">
+          <option value="pa440">PA440 uploader</option>
+          <option value="pa220">PA220 uploader</option>
+        </select>
+      </label>
       <p id="rack-status" role="status">Wachten op GNS3…</p>
       <button id="use-previous" type="button" hidden>Vorige kopie gebruiken</button>
     </aside>

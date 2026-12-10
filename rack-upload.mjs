@@ -6,6 +6,7 @@ import { boundSNMPCredentials, createSNMPEnvelope } from './upload-private-snmp.
 const $ = id => document.getElementById(id);
 const rackStatus = $('rack-status');
 const previous = $('use-previous');
+const firewallUploader = $('rackFirewallUploader');
 const token = /^[a-f0-9]{32}$/;
 const launch = new URLSearchParams(location.search).get('launch');
 const deviceId = /^[a-f0-9-]{36}$/;
@@ -60,6 +61,8 @@ function updateButtons() {
     button.setAttribute('aria-pressed', String(id === current?.entry.id));
   }
   previous.disabled = !enabled;
+  $('rack-firewall-profile').hidden = current?.entry.kind !== 'panos';
+  firewallUploader.disabled = !enabled || Boolean(current?.pending);
 }
 
 function renderRack(rack) {
@@ -189,6 +192,7 @@ function finishSelection(selection, reply) {
     selection.reply = {snapshot:legacyPrevious ? {...snapshot, verification:'previous'} : snapshot};
   }
   deliver(selection);
+  updateButtons();
 }
 
 function select(entry, allowPrevious = false) {
@@ -199,9 +203,10 @@ function select(entry, allowPrevious = false) {
   previous.hidden = true;
   rackStatus.textContent = `Config ophalen voor ${entry.name}…`;
 
-  const url = new URL(entry.kind === 'panos' ? './palo-upload.html' : './upload.html', location.href);
+  const panosPage = firewallUploader.value === 'pa220' ? './pa220-upload.html' : './palo-upload.html';
+  const url = new URL(entry.kind === 'panos' ? panosPage : './upload.html', location.href);
   url.searchParams.set('rack', '1');
-  url.searchParams.set('v', entry.kind === 'panos' ? '20261210-auto-pan-commit' : '20261208-switch-admin-1');
+  url.searchParams.set('v', entry.kind === 'panos' ? '20261211-pa220-uploader' : '20261208-switch-admin-1');
   if (token.test(launch)) url.searchParams.set('launch', launch);
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');
@@ -269,6 +274,10 @@ window.attachRackUploadPanel = (frameWindow, handlers) => {
     },
   };
 };
+
+firewallUploader.addEventListener('change', () => {
+  if (canSelect() && !current?.pending && current?.entry.kind === 'panos') select(current.entry);
+});
 
 previous.addEventListener('click', event => {
   if (event.isTrusted && current && !previous.hidden) select(current.entry, true);

@@ -167,7 +167,42 @@ function validIdentity(device) {
     typeof device.serial === 'string' && /^[a-z0-9-]{3,64}$/i.test(device.serial) && /[1-9]/.test(device.serial);
 }
 
-async function inspectPAN(exchange, signal) {
+function parsePANResultXml(output) {
+  const start = output.indexOf('<response');
+  const end = output.lastIndexOf('</response>');
+  if (start < 0 || end < start || typeof DOMParser !== 'function') return null;
+  const document = new DOMParser().parseFromString(output.slice(start, end + '</response>'.length), 'application/xml');
+  return document.querySelector('parsererror') ? null : document.querySelector('response[status="success"] > result');
+}
+
+async function readPANXmlIdentity(exchange, prompt, signal) {
+  return withPANXmlOutput(exchange, prompt, signal, async () => {
+    const reply = await readCommand(exchange, 'show system info', signal, 'de toestelcontrole via XML');
+    const result = parsePANResultXml(reply.output);
+    const system = result?.firstElementChild;
+    if (reply.prompt?.text !== prompt.text || result?.children.length !== 1 || system?.localName !== 'system') throw identityError();
+    const fields = [...system.children];
+    return Object.fromEntries(Object.entries(identityFields).map(([key, field]) => {
+      const matches = fields.filter(node => node.localName === field);
+      return [key, matches.length === 1 && !matches[0].children.length ? matches[0].textContent.trim() : undefined];
+    }));
+  });
+}
+
+async function inspectPAN(exchange, signal, identityPrompt) {
+  if (identityPrompt !== undefined) {
+    const prompt = panPrompt(identityPrompt);
+    if (prompt?.mode !== 'operational') {
+      throw panError('PAN_PROMPT', 'Open de operationele PAN-OS-prompt (>) en controleer de firewall opnieuw.');
+    }
+    const device = await readPANXmlIdentity(exchange, prompt, signal);
+    if (!validIdentity(device) || device.hostname.toLowerCase() !== prompt.hostname.toLowerCase()) throw identityError();
+    if (device.model.toUpperCase() !== 'PA-220') {
+      throw panError('PAN_MODEL', `De PA220 uploader vereist een PA-220. De console meldt ${device.model}.`);
+    }
+    return {device, prompt};
+  }
+
   const command = 'show system info';
   const response = await readCommand(exchange, command, signal, 'de toestelcontrole');
   if (response.prompt?.mode !== 'operational') {
@@ -186,8 +221,8 @@ async function inspectPAN(exchange, signal) {
   return {device, prompt:response.prompt};
 }
 
-export async function identifyPAN(exchange, {signal} = {}) {
-  return (await inspectPAN(exchange, signal)).device;
+export async function identifyPAN(exchange, {signal, identityPrompt} = {}) {
+  return (await inspectPAN(exchange, signal, identityPrompt)).device;
 }
 
 async function inspectPA440Console(exchange, promptText, signal) {
@@ -482,11 +517,11 @@ function requirePANCommitPermission(canCommit) {
   if (!canCommit()) throw panError('PAN_COMMIT_BLOCKED', 'Bevestig de activering om deze commit vrij te geven.');
 }
 
-export async function clearPANConfig(exchange, {expectedDevice, canCommit = () => false, signal, onStage = () => {}} = {}) {
+export async function clearPANConfig(exchange, {identityPrompt, expectedDevice, canCommit = () => false, signal, onStage = () => {}} = {}) {
   requirePANCommitPermission(canCommit);
   const expected = {...expectedDevice};
   if (!validIdentity(expected)) throw identityError();
-  const {device, prompt} = await inspectPAN(exchange, signal);
+  const {device, prompt} = await inspectPAN(exchange, signal, identityPrompt);
   if (Object.keys(identityFields).some(field => device[field] !== expected[field])) throw identityError();
 
   let currentPrompt = prompt;
@@ -678,7 +713,7 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, canCommit =
 }
 
 export async function stagePAN(commands, exchange, {
-  expectedDevice, requiredTrain, requiredModel, signal, onProgress = () => {},
+  identityPrompt, expectedDevice, requiredTrain, requiredModel, signal, onProgress = () => {},
   fullProfile = false, validateAfterStage = false, onReplace = () => {}, onValidation = () => {},
   commitAfterStage = false, canCommit = () => false, onCommit = () => {},
 } = {}) {
@@ -688,7 +723,7 @@ export async function stagePAN(commands, exchange, {
   const expected = {...expectedDevice};
   if (!validIdentity(expected)) throw panError('PAN_IDENTITY', 'Controleer eerst de aangesloten Palo Alto-firewall.');
 
-  const {device, prompt} = await inspectPAN(exchange, signal);
+  const {device, prompt} = await inspectPAN(exchange, signal, identityPrompt);
   if (Object.keys(identityFields).some(field => device[field] !== expected[field])) {
     throw panError('PAN_IDENTITY', 'De aangesloten firewall komt niet meer overeen met de gecontroleerde firewall.');
   }
