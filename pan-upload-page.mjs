@@ -1,7 +1,7 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_PAGER_PROMPT, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261204-panos-mgt-confirm';
+import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, clearPANConfig, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261210-clear-config';
 import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261204-panos-routing-order';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -21,6 +21,7 @@ const params = new URLSearchParams(location.search);
 const target = params.get('device');
 const cacheRequested = params.get('source') === 'cache';
 const CACHE_TARGET_MODEL = 'PA-440';
+const clearConfigLabel = 'Clear config actief';
 const mgtAddress = mgtAddressFor(target);
 const targetKnown = Boolean(mgtAddress);
 const serialAvailable = SERIAL_WRITES_ENABLED && Boolean(navigator.serial) && isSecureContext;
@@ -218,6 +219,9 @@ function render() {
   $('console-more').hidden = !manual || !transcript.more || transcript.mode === 'upload';
   $('checkDevice').hidden = showMgt;
   $('checkDevice').disabled = !canCheck;
+  $('clearConfig').disabled = !canCheck || blockCommit.checked || downloadingXml;
+  const clearingConfig = operation?.label === clearConfigLabel;
+  $('clearConfigStop').hidden = !clearingConfig;
   $('physicalDevice').textContent = checkedDevice
     ? `${checkedDevice.hostname} · ${checkedDevice.model} · PAN-OS ${checkedDevice.version} · Serienummer ${checkedDevice.serial}`
     : 'Fysieke firewall nog niet gecontroleerd.';
@@ -228,7 +232,7 @@ function render() {
   vpnKey.disabled = !manualVPNKey || operation !== null || leaving;
   $('candidateUploadHelp').hidden = !prepared || selectedProfile().id === 'native';
   $('upload').disabled = !targetKnown || !canCheck || !prepared || Boolean(waitingForVPNKey);
-  $('stop').hidden = operation === null;
+  $('stop').hidden = operation === null || clearingConfig;
   $('stop').textContent = operation?.label === 'Toestel controleren' ? 'Controle stoppen' : 'Upload stoppen';
   $('panosMethodLabel').hidden = !targetKnown;
   uploadMethod.disabled = operation !== null || downloadingXml || leaving;
@@ -239,7 +243,7 @@ function render() {
   $('mgtTransfer').hidden = !showMgt;
   $('mgtCheck').disabled = !targetKnown || !showMgt || !canRead || downloadingXml;
   $('mgtStage').disabled = !showMgt || !canRead || !mgtProfile?.commands.length;
-  $('mgtStop').hidden = operation === null;
+  $('mgtStop').hidden = operation === null || clearingConfig;
   $('mgtChanges').hidden = !mgtProfile?.commands.length;
   $('mgtNetwork').hidden = !mgtProfile?.ready;
   $('mgtOpen').hidden = !mgtProfile?.ready || mgtProfile.link !== 'up' || operation !== null;
@@ -709,6 +713,81 @@ $('checkDevice').onclick = event => {
   });
 };
 
+blockCommit.addEventListener('change', render);
+
+function confirmClearConfig(device, signal) {
+  const dialog = $('clearConfigConfirm');
+  $('clearConfigTarget').textContent = `${device.hostname} · ${device.model} · Serienummer ${device.serial}`;
+  dialog.returnValue = 'cancel';
+  dialog.showModal();
+  return new Promise(resolve => {
+    const cancel = () => dialog.close('cancel');
+    signal.addEventListener('abort', cancel, {once:true});
+    dialog.addEventListener('close', () => {
+      signal.removeEventListener('abort', cancel);
+      resolve(dialog.returnValue === 'clear' && !signal.aborted);
+    }, {once:true});
+  });
+}
+
+$('clearConfig').onclick = event => {
+  if (!event.isTrusted || $('clearConfig').disabled || blockCommit.checked) return;
+  const message = (text, error = false) => {
+    $('clearConfigStatus').textContent = text;
+    $('clearConfigStatus').classList.toggle('error', error);
+  };
+  message('Fysieke firewall uitlezen…');
+  void runConsole(clearConfigLabel, async (exchange, signal, prompt) => {
+    let confirmed = false;
+    let committing = false;
+    try {
+      await preparePANConsole(exchange, prompt, {signal});
+      const expectedDevice = await identifyPAN(exchange, {signal});
+      if (leaving || signal.aborted || consoleState !== 'open') return;
+      if (expectedDevice.hostname.toLowerCase() !== panPrompt(prompt)?.hostname.toLowerCase() ||
+          (rackPanel && !rackPanel.allowsHostname(expectedDevice.hostname))) {
+        throw Object.assign(Error('De fysieke firewall is intussen gewijzigd. Controleer de kabel en de toestelprompt.'), {code:'PAN_IDENTITY'});
+      }
+      checkedDevice = expectedDevice;
+      confirmed = await confirmClearConfig(expectedDevice, signal);
+      if (!confirmed) {
+        if (!leaving) message('Clear config geannuleerd.');
+        return;
+      }
+      const {jobId, operationalPrompt} = await clearPANConfig(exchange, {expectedDevice, signal, canCommit:() => !blockCommit.checked,
+        onStage(stage) {
+          if (stage === 'load') {
+            message(`${PAN_CLEAN_SNAPSHOT} laden…`);
+            progress(0, 0);
+            status('Clear config vervangt de kandidaat.', 'waiting', 'Clear config');
+            invalidateMgtProfile();
+          } else if (stage === 'validate') {
+            message('Snapshot geladen. PAN-OS valideert de kandidaat…');
+          } else {
+            committing = true;
+            checkedDevice = null;
+            message('Validatie geslaagd. Wachten op het resultaat van de commitjob…');
+          }
+        },
+      });
+      if (leaving) return;
+      if (operationalPrompt) {
+        transcript.uploadIdentity = panPrompt(operationalPrompt);
+        transcript.observe(transcript.currentLine());
+      }
+      message(jobId ? `${PAN_CLEAN_SNAPSHOT} is actief. Commitjob ${jobId} is geslaagd.` : `${PAN_CLEAN_SNAPSHOT} was al actief.`);
+      status('Je kunt nu een configuratie klaarzetten voor upload.', 'ready', 'Schone configuratie actief');
+    } catch (error) {
+      if (leaving) return;
+      const text = signal.aborted ? 'Clear config gestopt.' : operationError(error);
+      const guidance = committing && error?.code !== 'PAN_COMMIT' ? ' Controleer de commitstatus op de firewall.' : '';
+      message(text + guidance, true);
+    } finally {
+      if (confirmed) blockCommit.checked = true;
+    }
+  });
+};
+
 $('upload').onclick = event => {
   if (!event.isTrusted || $('upload').disabled) return;
   const checkedBeforeUpload = checkedDevice;
@@ -778,7 +857,7 @@ $('upload').onclick = event => {
   });
 };
 
-$('stop').onclick = $('mgtStop').onclick = event => {
+$('stop').onclick = $('mgtStop').onclick = $('clearConfigStop').onclick = event => {
   if (!event.isTrusted || !operation || !session) return;
   const owned = session;
   operation.controller.abort();

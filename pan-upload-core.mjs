@@ -24,6 +24,7 @@ const unsafeInput = /[\p{C}\p{Zl}\p{Zp}]|[^\S ]/u;
 const placeholder = /<[^<>]+>|\$\{|\{\{|\*{3,}|\b(?:masked|redacted|placeholder|change[-_]?me|replace[-_]?me|todo)\b/i;
 const interactivePassword = /^set +mgt-config +users +(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^ ]+) +password(?: |$)/;
 const promptPattern = /^([\w.@-]+)@([\w.-]+)(?:\([\w-]+\))?([>#])$/;
+export const PAN_CLEAN_SNAPSHOT = 'Clean-Install-Configuration';
 
 function panError(code, message) {
   return Object.assign(new Error(message), {code});
@@ -412,6 +413,109 @@ async function validatePANProfile(exchange, prompt, signal) {
   throw panError('PAN_VALIDATION', `Validatiejob ${id} is nog bezig. Bekijk het resultaat in de console.`);
 }
 
+async function enterPANConfiguration(exchange, prompt, signal, scripting = false) {
+  const command = 'configure';
+  const reply = await readCommand(exchange, command, signal, 'het openen van de configuratiemodus');
+  const entered = (commandBody(reply, command, prompt) ?? (scripting ? reply.lines : null))?.join('\n');
+  if (reply.prompt?.text !== `${prompt.text.slice(0, -1)}#` ||
+      (entered !== 'Entering configuration mode\n[edit]' && entered !== '[edit]')) {
+    throw panError('PAN_CONFIGURE', 'De hoofdmodus voor PAN-OS-configuratie kon niet worden bevestigd.');
+  }
+  return reply.prompt;
+}
+
+async function loadPANCleanSnapshot(exchange, prompt, signal) {
+  const load = name => readPANAtPrompt(exchange, `load config from ${name}`, prompt, signal,
+    'het laden van de schone snapshot', {timeoutMs:60000});
+  let name = PAN_CLEAN_SNAPSHOT;
+  let reply = await load(name);
+  if (reply?.some(line => /\b(?:file(?: .+)? (?:not found|does not exist)|no such file)\b/i.test(line))) {
+    name += '.xml';
+    reply = await load(name);
+  }
+  const loaded = reply?.length === 1 && /^Config loaded from (\S+?)\.?$/i.exec(reply[0])?.[1];
+  if (loaded !== name && !(name === PAN_CLEAN_SNAPSHOT && loaded === `${name}.xml`)) {
+    throw panError('PAN_SNAPSHOT', `De firewall bevestigde het laden van ${PAN_CLEAN_SNAPSHOT} niet. Bekijk de console.`);
+  }
+}
+
+async function commitPANCleanSnapshot(exchange, prompt, signal) {
+  // The committed snapshot can change the hostname on this same serial session.
+  const read = async (command, timeoutMs) => {
+    const reply = await readCommand(exchange, command, signal, 'de Clear config-commit', timeoutMs);
+    if (reply.prompt?.mode !== 'configuration' || reply.prompt.user !== prompt.user) return null;
+    const body = commandBody(reply, command, prompt) ?? commandBody(reply, command, reply.prompt);
+    prompt = reply.prompt;
+    return body;
+  };
+  const started = await read('commit', 300000);
+  const id = started?.map(line => /^Commit job (\d{1,10}) is in progress\b/i.exec(line)?.[1] ??
+    /^Commit job enqueued with jobid (\d{1,10})\.?$/i.exec(line)?.[1]).find(Boolean);
+  if (!id) throw panError('PAN_COMMIT', 'De firewall gaf geen herkenbare commitjob terug. Controleer de commitstatus in de console.');
+
+  const deadline = performance.now() + 180000;
+  do {
+    const output = await read(`run show jobs id ${id}`);
+    const row = output?.map(line => /\b(\d+)\s+Commit\s+(PEND|ACT|FIN)\s+(PEND|OK|FAIL)\b/.exec(line))
+      .find(result => result?.[1] === id);
+    if (!row) throw panError('PAN_COMMIT', `Het resultaat van commitjob ${id} is niet te lezen.`);
+    if (row[2] === 'FIN') {
+      if (row[3] === 'OK') return id;
+      throw panError('PAN_COMMIT', `Commitjob ${id} is mislukt. Bekijk de fout in de console.`);
+    }
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  } while (performance.now() < deadline);
+  throw panError('PAN_COMMIT', `Commitjob ${id} is nog bezig. Bekijk het resultaat in de console.`);
+}
+
+export async function clearPANConfig(exchange, {expectedDevice, canCommit = () => false, signal, onStage = () => {}} = {}) {
+  const requireCommitAllowed = () => {
+    if (!canCommit()) throw panError('PAN_COMMIT_BLOCKED', 'Zet Commit blokkeren uit om Clear config te gebruiken.');
+  };
+  requireCommitAllowed();
+  const expected = {...expectedDevice};
+  if (!validIdentity(expected)) throw identityError();
+  const {device, prompt} = await inspectPAN(exchange, signal);
+  if (Object.keys(identityFields).some(field => device[field] !== expected[field])) throw identityError();
+
+  let currentPrompt = prompt;
+  let operationalPrompt = null;
+  let jobId = null;
+  const send = async (command, options) => {
+    currentPrompt = null;
+    const output = await exchange(command, options);
+    currentPrompt = panPrompt(output);
+    return output;
+  };
+  try {
+    const configuration = await enterPANConfiguration(send, prompt, signal);
+    requireCommitAllowed();
+    onStage('load');
+    await loadPANCleanSnapshot(send, configuration, signal);
+    for (const command of ['show deviceconfig system', 'show network interface ethernet']) {
+      const body = await readPANAtPrompt(send, command, configuration, signal, 'de controle van de geladen snapshot', {timeoutMs:60000});
+      if (!body || body.some(line => /^(?:Invalid syntax|Unknown command|Server error|Error:)/i.test(line))) {
+        throw panError('PAN_SNAPSHOT', `De firewall bevestigde “${command}” niet. Bekijk de console.`);
+      }
+    }
+    onStage('validate');
+    if (await validatePANProfile(send, configuration, signal)) {
+      requireCommitAllowed();
+      checkAbort(signal);
+      onStage('commit');
+      jobId = await commitPANCleanSnapshot(send, configuration, signal);
+    }
+  } finally {
+    if (!signal?.aborted && currentPrompt?.mode === 'configuration' && currentPrompt.user === prompt.user) {
+      // Leaving configuration mode is best effort. It cannot change the job outcome.
+      const expectedPrompt = `${currentPrompt.text.slice(0, -1)}>`;
+      const exited = await readCommand(send, 'exit', signal, 'het terugkeren naar de operationele prompt').catch(() => null);
+      if (exited?.prompt?.text === expectedPrompt) operationalPrompt = expectedPrompt;
+    }
+  }
+  return {jobId, operationalPrompt};
+}
+
 export async function stagePAN(commands, exchange, {
   expectedDevice, requiredTrain, requiredModel, signal, onProgress = () => {},
   fullProfile = false, validateAfterStage = false, onReplace = () => {}, onValidation = () => {},
@@ -441,19 +545,14 @@ export async function stagePAN(commands, exchange, {
   const scripting = fullProfile || validateAfterStage;
   const configurationPrompt = `${prompt.text.slice(0, -1)}#`;
   const apply = async send => {
-    const configure = await readCommand(send, 'configure', signal, 'het openen van de configuratiemodus');
-    const entered = (commandBody(configure, 'configure', prompt) ?? (scripting ? configure.lines : null))?.join('\n');
-    if (configure.prompt?.text !== configurationPrompt ||
-        (entered !== 'Entering configuration mode\n[edit]' && entered !== '[edit]')) {
-      throw panError('PAN_CONFIGURE', 'De hoofdmodus voor PAN-OS-configuratie kon niet worden bevestigd.');
-    }
+    const configuration = await enterPANConfiguration(send, prompt, signal, scripting);
     if (fullProfile) {
       onReplace();
-      await replaceCandidateFromRunning(send, configure.prompt, signal, cleanup);
+      await replaceCandidateFromRunning(send, configuration, signal, cleanup);
     }
     for (const [index, command] of queue.entries()) {
       const response = await readCommand(send, command, signal, `opdracht ${index + 1} van ${queue.length}`);
-      const body = commandBody(response, command, configure.prompt) ?? (scripting ? response.lines : null);
+      const body = commandBody(response, command, configuration) ?? (scripting ? response.lines : null);
       if (response.prompt?.text !== configurationPrompt || body?.join('\n') !== '[edit]') {
         throw panError('PAN_COMMAND', `PAN-OS-opdracht ${index + 1} van ${queue.length} werd niet bevestigd. Controleer de kandidaat in de console.`);
       }
@@ -462,7 +561,7 @@ export async function stagePAN(commands, exchange, {
     }
     if (scripting) {
       onValidation();
-      return {count:queue.length, validated:await validatePANProfile(send, configure.prompt, signal)};
+      return {count:queue.length, validated:await validatePANProfile(send, configuration, signal)};
     }
     return {count:queue.length};
   };

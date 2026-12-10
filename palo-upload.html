@@ -7,8 +7,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Upload Palo Alto config · Project 2026</title>
   <link rel="stylesheet" href="style.css?v=20261130-core-upload-1">
-  <link rel="stylesheet" href="pan-upload.css?v=20261203-pa440-usb-1">
-  <script type="module" src="pan-upload-page.mjs?v=20261204-panos-mgt-confirm"></script>
+  <link rel="stylesheet" href="pan-upload.css?v=20261210-clear-config">
+  <script type="module" src="pan-upload-page.mjs?v=20261210-clear-config"></script>
 </head>
 <body>
 <main class="upload-app" id="app" data-phase="waiting">
@@ -139,8 +139,20 @@
       <div class="console-shortcuts">
         <button id="console-more" class="secondary" type="button" hidden>Volgende pagina (spatie)</button>
         <button id="console-interrupt" class="secondary" type="button" aria-label="Opdracht onderbreken (Ctrl+C)" disabled>Ctrl+C</button>
+        <button id="clearConfig" class="secondary danger" type="button" aria-describedby="clearConfigStatus" disabled>Clear config</button>
+        <button id="clearConfigStop" class="secondary danger" type="button" hidden>Clear config stoppen</button>
       </div>
       <p id="console-message" class="console-message" role="status">Sluit de USB-consolekabel aan, sluit PuTTY en klik op Verbinden.</p>
+      <p id="clearConfigStatus" class="console-message" role="status">Zet Commit blokkeren uit om met Clear config de schone snapshot te laden en te activeren.</p>
+      <dialog id="clearConfigConfirm" aria-labelledby="clearConfigTitle" aria-describedby="clearConfigTarget clearConfigEffect">
+        <h2 id="clearConfigTitle">Clear config uitvoeren?</h2>
+        <p id="clearConfigTarget"></p>
+        <p id="clearConfigEffect">Dit vervangt de kandidaat door <code>Clean-Install-Configuration</code> en activeert die na validatie. De actieve configuratie kan verloren gaan en netwerkverkeer kan worden onderbroken.</p>
+        <form class="actions" method="dialog">
+          <button class="secondary" type="submit" value="cancel" autofocus>Annuleren</button>
+          <button class="danger" type="submit" value="clear">Laden en activeren</button>
+        </form>
+      </dialog>
     </section>
   </div>
   <footer class="upload-footer"><span>Alleen de statische pagina wordt door GitHub gehost.</span></footer>

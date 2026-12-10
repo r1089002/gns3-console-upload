@@ -105,3 +105,17 @@
   overflow-wrap: anywhere;
   font-size: 12px;
 }
+
+#clearConfigConfirm {
+  box-sizing: border-box;
+  width: min(440px, calc(100% - 32px));
+  border: 1px solid #dfe6ed;
+  border-radius: 12px;
+  padding: 22px;
+  color: #192c43;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+#clearConfigConfirm::backdrop { background: #192c4370; }
+#clearConfigConfirm code { overflow-wrap: anywhere; }

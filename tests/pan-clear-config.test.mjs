@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { clearPANConfig } from '../pan-upload-core.mjs';
+
+const device = {hostname:'FW-BRU', model:'PA-440', version:'10.1.3', serial:'0000003796'};
+const snapshot = 'Clean-Install-Configuration';
+const load = `load config from ${snapshot}`;
+
+function consoleFixture({overrides = {}, canCommit = () => true, expectedDevice = device} = {}) {
+  const commands = [];
+  let prompt = 'admin@FW-BRU>';
+  const responses = {
+    'show system info': () => `hostname: ${device.hostname}\nmodel: ${device.model}\nsw-version: ${device.version}\nserial: ${device.serial}`,
+    configure: () => { prompt = 'admin@FW-BRU#'; return 'Entering configuration mode\n[edit]'; },
+    [load]: `Config loaded from ${snapshot}\n[edit]`,
+    'show deviceconfig system': 'system {\n  hostname PA-440;\n}\n[edit]',
+    'show network interface ethernet': 'ethernet;\n[edit]',
+    'validate full': 'Validate job enqueued with jobid 41\n41\n[edit]',
+    'run show jobs id 41': '2026/12/10 14:25:02 14:25:02 41 Validate FIN OK 14:25:11\n[edit]',
+    commit: () => {
+      prompt = 'admin@PA-440#';
+      return 'Commit job 42 is in progress. Use Ctrl+C to return to command prompt\nConfiguration committed successfully\n[edit]';
+    },
+    'run show jobs id 42': '2026/12/10 14:25:15 14:25:16 42 Commit FIN OK 14:25:57\n[edit]',
+    'run show config diff': 'No configuration changes.\n[edit]',
+    exit: () => { prompt = `${prompt.slice(0, -1)}>`; return ''; },
+    ...overrides,
+  };
+  const exchange = async command => {
+    commands.push(command);
+    assert.ok(Object.hasOwn(responses, command), `Onverwachte opdracht ${command}`);
+    const echo = `${prompt} ${command}`;
+    const reply = typeof responses[command] === 'function' ? responses[command]() : responses[command];
+    return `${echo}\n${reply}\n${prompt}`;
+  };
+  return {commands, run: () => clearPANConfig(exchange, {expectedDevice, canCommit})};
+}
+
+test('laadt, leest uit, valideert en bevestigt de eigen commitjob bij een gewijzigde hostname', async () => {
+  const {commands, run} = consoleFixture();
+  assert.deepEqual(await run(), {jobId:'42', operationalPrompt:'admin@PA-440>'});
+  assert.deepEqual(commands, [
+    'show system info', 'configure', load, 'show deviceconfig system', 'show network interface ethernet',
+    'validate full', 'run show jobs id 41', 'commit', 'run show jobs id 42', 'exit',
+  ]);
+});
+
+test('probeert alleen de XML-naamvariant als PAN-OS meldt dat de snapshot ontbreekt', async () => {
+  const {commands, run} = consoleFixture({overrides:{
+    [load]: 'File not found.\n[edit]',
+    [`${load}.xml`]: `Config loaded from ${snapshot}.xml\n[edit]`,
+  }});
+  assert.deepEqual(await run(), {jobId:'42', operationalPrompt:'admin@PA-440>'});
+  assert.deepEqual(commands.slice(2, 4), [load, `${load}.xml`]);
+});
+
+for (const [label, options, code, lastAllowed] of [
+  ['commit geblokkeerd', {canCommit:() => false}, 'PAN_COMMIT_BLOCKED', null],
+  ['ander serienummer', {expectedDevice:{...device, serial:'0000001234'}}, 'PAN_IDENTITY', null],
+  ['laden mislukt', {overrides:{[load]:'Error loading config.\n[edit]'}}, 'PAN_SNAPSHOT', load],
+  ['uitlezen mislukt', {overrides:{'show deviceconfig system':'Invalid syntax.\n[edit]'}}, 'PAN_SNAPSHOT', 'show deviceconfig system'],
+  ['validatie afgekeurd', {overrides:{'run show jobs id 41':'41 Validate FIN FAIL\n[edit]'}}, 'PAN_VALIDATION', 'run show jobs id 41'],
+  ['commit afgekeurd', {overrides:{'run show jobs id 42':'42 Commit FIN FAIL\n[edit]'}}, 'PAN_COMMIT', 'run show jobs id 42'],
+  ['verkeerde commitjob', {overrides:{'run show jobs id 42':'43 Commit FIN OK\n[edit]'}}, 'PAN_COMMIT', 'run show jobs id 42'],
+]) {
+  test(label, async () => {
+    const {commands, run} = consoleFixture(options);
+    await assert.rejects(run, {code});
+    if (lastAllowed) assert.equal(commands.filter(command => command !== 'exit').at(-1), lastAllowed);
+    else assert.ok(!commands.includes('configure'));
+  });
+}
+
+test('controleert de blokkering opnieuw vlak voor commit', async () => {
+  let allowed = true;
+  const {commands, run} = consoleFixture({canCommit:() => allowed, overrides:{
+    'run show jobs id 41': () => { allowed = false; return '41 Validate FIN OK\n[edit]'; },
+  }});
+  await assert.rejects(run, {code:'PAN_COMMIT_BLOCKED'});
+  assert.ok(!commands.includes('commit'));
+});
+
+test('bevestigt een al actieve snapshot met een lege diff', async () => {
+  const {commands, run} = consoleFixture({overrides:{
+    'validate full':'There are no changes to validate.\n[edit]',
+  }});
+  assert.deepEqual(await run(), {jobId:null, operationalPrompt:'admin@FW-BRU>'});
+  assert.ok(commands.includes('run show config diff'));
+  assert.ok(!commands.includes('commit'));
+});
