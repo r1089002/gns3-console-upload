@@ -1,7 +1,7 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, clearPANConfig, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261210-clear-config';
+import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261210-activate-clean-config';
 import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261204-panos-routing-order';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -22,6 +22,7 @@ const target = params.get('device');
 const cacheRequested = params.get('source') === 'cache';
 const CACHE_TARGET_MODEL = 'PA-440';
 const clearConfigLabel = 'Clear config actief';
+const buildCleanConfigLabel = 'Schone snapshot bouwen';
 const mgtAddress = mgtAddressFor(target);
 const targetKnown = Boolean(mgtAddress);
 const serialAvailable = SERIAL_WRITES_ENABLED && Boolean(navigator.serial) && isSecureContext;
@@ -219,8 +220,8 @@ function render() {
   $('console-more').hidden = !manual || !transcript.more || transcript.mode === 'upload';
   $('checkDevice').hidden = showMgt;
   $('checkDevice').disabled = !canCheck;
-  $('clearConfig').disabled = !canCheck || blockCommit.checked || downloadingXml;
-  const clearingConfig = operation?.label === clearConfigLabel;
+  $('clearConfig').disabled = $('buildCleanConfig').disabled = !canCheck || downloadingXml;
+  const clearingConfig = operation?.label === clearConfigLabel || operation?.label === buildCleanConfigLabel;
   $('clearConfigStop').hidden = !clearingConfig;
   $('physicalDevice').textContent = checkedDevice
     ? `${checkedDevice.hostname} · ${checkedDevice.model} · PAN-OS ${checkedDevice.version} · Serienummer ${checkedDevice.serial}`
@@ -566,7 +567,7 @@ async function runConsole(label, action) {
   try {
     const exchange = (command, options) => owned.exchange(command, {
       ...options,
-      onWritten: recordConsoleWrite(command, {sensitive:/^show config running(?:$| xpath )/.test(command)}),
+      onWritten: recordConsoleWrite(command, {sensitive:/^(?:run )?show config candidate$|^show config running(?:$| xpath )/.test(command)}),
     });
     await action(exchange, controller.signal, prompt);
   } finally {
@@ -713,11 +714,14 @@ $('checkDevice').onclick = event => {
   });
 };
 
-blockCommit.addEventListener('change', render);
-
-function confirmClearConfig(device, signal) {
+function confirmClearConfig(device, signal, build) {
   const dialog = $('clearConfigConfirm');
   $('clearConfigTarget').textContent = `${device.hostname} · ${device.model} · Serienummer ${device.serial}`;
+  $('clearConfigTitle').textContent = build ? 'Blanco XML maken en activeren?' : 'Clear config uitvoeren?';
+  $('clearConfigEffect').textContent = build
+    ? `Dit maakt of overschrijft ${PAN_CLEAN_SNAPSHOT}.xml met een schone beheerbasis en activeert die na validatie. De beheerpoort krijgt 192.168.1.1 en het netwerkverkeer kan worden onderbroken. Je geeft deze commit eenmalig vrij.`
+    : `Dit laadt ${PAN_CLEAN_SNAPSHOT} en activeert die na validatie. De actieve configuratie wordt vervangen en netwerkverkeer kan worden onderbroken. Je geeft deze commit eenmalig vrij.`;
+  $('clearConfigSubmit').textContent = build ? 'Bouwen en activeren' : 'Laden en activeren';
   dialog.returnValue = 'cancel';
   dialog.showModal();
   return new Promise(resolve => {
@@ -730,14 +734,15 @@ function confirmClearConfig(device, signal) {
   });
 }
 
-$('clearConfig').onclick = event => {
-  if (!event.isTrusted || $('clearConfig').disabled || blockCommit.checked) return;
+function runCleanConfig(event, build) {
+  const button = $(build ? 'buildCleanConfig' : 'clearConfig');
+  if (!event.isTrusted || button.disabled) return;
   const message = (text, error = false) => {
     $('clearConfigStatus').textContent = text;
     $('clearConfigStatus').classList.toggle('error', error);
   };
   message('Fysieke firewall uitlezen…');
-  void runConsole(clearConfigLabel, async (exchange, signal, prompt) => {
+  void runConsole(build ? buildCleanConfigLabel : clearConfigLabel, async (exchange, signal, prompt) => {
     let confirmed = false;
     let committing = false;
     try {
@@ -749,44 +754,49 @@ $('clearConfig').onclick = event => {
         throw Object.assign(Error('De fysieke firewall is intussen gewijzigd. Controleer de kabel en de toestelprompt.'), {code:'PAN_IDENTITY'});
       }
       checkedDevice = expectedDevice;
-      confirmed = await confirmClearConfig(expectedDevice, signal);
+      confirmed = await confirmClearConfig(expectedDevice, signal, build);
       if (!confirmed) {
-        if (!leaving) message('Clear config geannuleerd.');
+        if (!leaving) message(build ? 'Bouwen geannuleerd.' : 'Clear config geannuleerd.');
         return;
       }
-      const {jobId, operationalPrompt} = await clearPANConfig(exchange, {expectedDevice, signal, canCommit:() => !blockCommit.checked,
-        onStage(stage) {
-          if (stage === 'load') {
-            message(`${PAN_CLEAN_SNAPSHOT} laden…`);
-            progress(0, 0);
-            status('Clear config vervangt de kandidaat.', 'waiting', 'Clear config');
-            invalidateMgtProfile();
-          } else if (stage === 'validate') {
-            message('Snapshot geladen. PAN-OS valideert de kandidaat…');
-          } else {
-            committing = true;
-            checkedDevice = null;
-            message('Validatie geslaagd. Wachten op het resultaat van de commitjob…');
-          }
-        },
-      });
+      const onStage = stage => {
+        if (stage === 'load' || stage === 'build') {
+          message(build ? 'Schone kandidaat opbouwen…' : `${PAN_CLEAN_SNAPSHOT} laden…`);
+          progress(0, 0);
+          status('De kandidaat wordt vervangen.', 'waiting', build ? buildCleanConfigLabel : 'Clear config');
+          invalidateMgtProfile();
+        } else if (stage === 'validate') {
+          message('PAN-OS valideert de schone kandidaat…');
+        } else if (stage === 'save') {
+          message('Gevalideerde snapshot opslaan op het toestel…');
+        } else {
+          committing = true;
+          checkedDevice = null;
+          message('Validatie geslaagd. Wachten op het resultaat van de commitjob…');
+        }
+      };
+      const options = {expectedDevice, signal, onStage, canCommit:() => confirmed && !signal.aborted};
+      const {name = PAN_CLEAN_SNAPSHOT, jobId, operationalPrompt} = await (build ? buildPANCleanConfig : clearPANConfig)(exchange, options);
       if (leaving) return;
       if (operationalPrompt) {
         transcript.uploadIdentity = panPrompt(operationalPrompt);
         transcript.observe(transcript.currentLine());
       }
-      message(jobId ? `${PAN_CLEAN_SNAPSHOT} is actief. Commitjob ${jobId} is geslaagd.` : `${PAN_CLEAN_SNAPSHOT} was al actief.`);
+      message(jobId ? `${name} is actief. Commitjob ${jobId} is geslaagd.` : `${name} was al actief.`);
       status('Je kunt nu een configuratie klaarzetten voor upload.', 'ready', 'Schone configuratie actief');
     } catch (error) {
       if (leaving) return;
-      const text = signal.aborted ? 'Clear config gestopt.' : operationError(error);
+      const text = signal.aborted ? (build ? 'Bouwen gestopt.' : 'Clear config gestopt.') : operationError(error);
       const guidance = committing && error?.code !== 'PAN_COMMIT' ? ' Controleer de commitstatus op de firewall.' : '';
       message(text + guidance, true);
     } finally {
       if (confirmed) blockCommit.checked = true;
     }
   });
-};
+}
+
+$('clearConfig').onclick = event => runCleanConfig(event, false);
+$('buildCleanConfig').onclick = event => runCleanConfig(event, true);
 
 $('upload').onclick = event => {
   if (!event.isTrusted || $('upload').disabled) return;

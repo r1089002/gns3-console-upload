@@ -219,13 +219,14 @@ async function readPANOperational(exchange, command, prompt, signal, step, timeo
 }
 
 async function withPANXmlOutput(exchange, prompt, signal, read) {
-  const enabled = await readCommand(exchange, 'set cli op-command-xml-output on', signal, 'het instellen van XML-uitvoer');
+  const command = `${prompt.mode === 'configuration' ? 'run ' : ''}set cli op-command-xml-output`;
+  const enabled = await readCommand(exchange, `${command} on`, signal, 'het instellen van XML-uitvoer');
   if (enabled.prompt?.text !== prompt.text) throw identityError();
   try {
     return await read();
   } finally {
     if (!signal?.aborted) {
-      const restored = await readCommand(exchange, 'set cli op-command-xml-output off', signal, 'het herstellen van de console-uitvoer');
+      const restored = await readCommand(exchange, `${command} off`, signal, 'het herstellen van de console-uitvoer');
       if (restored.prompt?.text !== prompt.text) throw identityError();
     }
   }
@@ -311,7 +312,7 @@ function panObjectName(entry) {
   return name.includes(' ') ? `"${name}"` : name;
 }
 
-function removePANObjects(vsys, root) {
+function removePANObjects(vsys, root, scope = '') {
   const entries = [...vsys.querySelectorAll(`:scope > ${root} > entry`)];
   const removals = [];
   while (entries.length) {
@@ -319,7 +320,7 @@ function removePANObjects(vsys, root) {
       [...entry.querySelectorAll(':scope > static > member, :scope > members > member')].map(member => member.textContent.trim())));
     const index = entries.findIndex(entry => !members.has(entry.getAttribute('name')));
     if (index < 0) throw panError('PAN_CANDIDATE', 'De bestaande objectgroepen verwijzen naar elkaar.');
-    removals.push(`delete ${root} ${panObjectName(entries.splice(index, 1)[0])}`);
+    removals.push(`delete ${scope}${root} ${panObjectName(entries.splice(index, 1)[0])}`);
   }
   return removals;
 }
@@ -355,7 +356,7 @@ async function replaceCandidateFromRunning(exchange, prompt, signal, cleanup) {
   }
 }
 
-async function withPANScripting(exchange, prompt, signal, run) {
+async function withPANScripting(exchange, prompt, signal, run, {followCommit = false} = {}) {
   let currentPrompt = prompt.text;
   const trackedExchange = async (command, options) => {
     currentPrompt = null;
@@ -363,28 +364,36 @@ async function withPANScripting(exchange, prompt, signal, run) {
     currentPrompt = panPrompt(output)?.text;
     return output;
   };
-  const setMode = async mode => {
+  const setMode = async (mode, expectedPrompt = prompt.text) => {
     const reply = await readCommand(trackedExchange, `set cli scripting-mode ${mode}`, signal, 'het instellen van de scriptingmodus');
-    if (reply.prompt?.text !== prompt.text || reply.lines.some(line => /^(?:Invalid syntax|Server error|Error:)/i.test(line))) {
+    if (reply.prompt?.text !== expectedPrompt || reply.lines.some(line => /^(?:Invalid syntax|Server error|Error:)/i.test(line))) {
       throw panError('PAN_TERMINAL', 'De firewall bevestigde de scriptingmodus niet.');
     }
   };
   await setMode('on');
   let complete = false;
+  let result;
+  let operationalPrompt = null;
   try {
-    const result = await run(trackedExchange);
+    result = await run(trackedExchange);
     complete = true;
-    return result;
   } finally {
+    const observed = panPrompt(currentPrompt);
+    const knownPrompt = followCommit && result?.jobId && observed?.user === prompt.user
+      ? `${observed.text.slice(0, -1)}>` : prompt.text;
     try {
-      if (!signal?.aborted && currentPrompt === prompt.text.slice(0, -1) + '#') {
+      if (!signal?.aborted && currentPrompt === knownPrompt.slice(0, -1) + '#') {
         await readCommand(trackedExchange, 'exit', signal, 'het terugkeren naar de operationele prompt');
       }
-      if (!signal?.aborted && currentPrompt === prompt.text) await setMode('off');
+      if (!signal?.aborted && currentPrompt === knownPrompt) {
+        operationalPrompt = knownPrompt;
+        await setMode('off', knownPrompt);
+      }
     } catch (error) {
-      if (complete) throw error;
+      if (complete && !result?.jobId) throw error;
     }
   }
+  return followCommit ? {...result, operationalPrompt} : result;
 }
 
 async function validatePANProfile(exchange, prompt, signal) {
@@ -439,12 +448,13 @@ async function loadPANCleanSnapshot(exchange, prompt, signal) {
   }
 }
 
-async function commitPANCleanSnapshot(exchange, prompt, signal) {
+async function commitPANCleanSnapshot(exchange, prompt, signal, {scripting = false} = {}) {
   // The committed snapshot can change the hostname on this same serial session.
   const read = async (command, timeoutMs) => {
     const reply = await readCommand(exchange, command, signal, 'de Clear config-commit', timeoutMs);
     if (reply.prompt?.mode !== 'configuration' || reply.prompt.user !== prompt.user) return null;
-    const body = commandBody(reply, command, prompt) ?? commandBody(reply, command, reply.prompt);
+    const body = commandBody(reply, command, prompt) ?? commandBody(reply, command, reply.prompt) ??
+      (scripting ? reply.lines : null);
     prompt = reply.prompt;
     return body;
   };
@@ -468,11 +478,12 @@ async function commitPANCleanSnapshot(exchange, prompt, signal) {
   throw panError('PAN_COMMIT', `Commitjob ${id} is nog bezig. Bekijk het resultaat in de console.`);
 }
 
+function requirePANCommitPermission(canCommit) {
+  if (!canCommit()) throw panError('PAN_COMMIT_BLOCKED', 'Bevestig de activering om deze commit vrij te geven.');
+}
+
 export async function clearPANConfig(exchange, {expectedDevice, canCommit = () => false, signal, onStage = () => {}} = {}) {
-  const requireCommitAllowed = () => {
-    if (!canCommit()) throw panError('PAN_COMMIT_BLOCKED', 'Zet Commit blokkeren uit om Clear config te gebruiken.');
-  };
-  requireCommitAllowed();
+  requirePANCommitPermission(canCommit);
   const expected = {...expectedDevice};
   if (!validIdentity(expected)) throw identityError();
   const {device, prompt} = await inspectPAN(exchange, signal);
@@ -489,7 +500,7 @@ export async function clearPANConfig(exchange, {expectedDevice, canCommit = () =
   };
   try {
     const configuration = await enterPANConfiguration(send, prompt, signal);
-    requireCommitAllowed();
+    requirePANCommitPermission(canCommit);
     onStage('load');
     await loadPANCleanSnapshot(send, configuration, signal);
     for (const command of ['show deviceconfig system', 'show network interface ethernet']) {
@@ -500,7 +511,7 @@ export async function clearPANConfig(exchange, {expectedDevice, canCommit = () =
     }
     onStage('validate');
     if (await validatePANProfile(send, configuration, signal)) {
-      requireCommitAllowed();
+      requirePANCommitPermission(canCommit);
       checkAbort(signal);
       onStage('commit');
       jobId = await commitPANCleanSnapshot(send, configuration, signal);
@@ -514,6 +525,156 @@ export async function clearPANConfig(exchange, {expectedDevice, canCommit = () =
     }
   }
   return {jobId, operationalPrompt};
+}
+
+const cleanObjectRoots = ['application-group', 'service-group', 'address-group', 'application', 'service',
+  'address', 'schedule', 'tag', 'external-list'];
+const cleanSystemValues = {hostname:'PA-440', 'ip-address':'192.168.1.1', netmask:'255.255.255.0'};
+const cleanServices = {'disable-http':'yes', 'disable-https':'no', 'disable-telnet':'yes', 'disable-ssh':'yes'};
+const removableSystemRoots = ['default-gateway', 'timezone', 'update-schedule', 'update-server',
+  'device-telemetry', 'snmp-setting', 'ntp-servers', 'dns-setting', 'domain', 'permitted-ip', 'ipv6-address', 'ipv6-default-gateway'];
+
+async function readPANCleanXML(exchange, prompt, signal, command, rootTag) {
+  return withPANXmlOutput(exchange, prompt, signal, async () => {
+    const prefix = prompt.mode === 'configuration' ? 'run ' : '';
+    const reply = await readCommand(exchange, prefix + command, signal, 'de controle van de configuratie voor Clean config', 150000);
+    const start = reply.output.indexOf('<response');
+    const end = reply.output.lastIndexOf('</response>');
+    if (reply.prompt?.text !== prompt.text || start < 0 || end < start) {
+      throw panError('PAN_CANDIDATE', 'De firewall gaf geen volledige configuratie terug.');
+    }
+    const document = new DOMParser().parseFromString(reply.output.slice(start, end + '</response>'.length), 'application/xml');
+    const root = document.querySelector(`response[status="success"] > result > ${rootTag}`);
+    if (!root || document.querySelector('parsererror')) {
+      throw panError('PAN_CANDIDATE', 'De firewall gaf geen leesbare configuratie terug.');
+    }
+    return root;
+  });
+}
+
+function planPANCleanBuild(config) {
+  const shapeError = () => panError('PAN_CANDIDATE', 'De kandidaat bevat onderdelen buiten de ondersteunde structuur voor een schone PA-440.');
+  const children = (parent, allowed) => {
+    const elements = [...parent?.children ?? []];
+    const names = elements.map(element => element.localName);
+    if (names.some(name => !allowed.includes(name)) || new Set(names).size !== names.length) throw shapeError();
+    return Object.fromEntries(elements.map(element => [element.localName, element]));
+  };
+  const soleEntry = (parent, name) => {
+    const entries = [...parent?.children ?? []];
+    if (entries.length !== 1 || entries[0].localName !== 'entry' || entries[0].getAttribute('name') !== name) throw shapeError();
+    return entries[0];
+  };
+
+  if (panosTrain(config.getAttribute('version')) !== '10.1') throw shapeError();
+  const root = children(config, ['mgt-config', 'shared', 'devices']);
+  const device = children(soleEntry(root.devices, 'localhost.localdomain'), ['network', 'deviceconfig', 'vsys']);
+  const deviceconfig = children(device.deviceconfig, ['system', 'setting']);
+  const system = children(deviceconfig.system, [...Object.keys(cleanSystemValues), 'type', 'service', 'route', ...removableSystemRoots]);
+  const services = children(system.service, [...Object.keys(cleanServices), 'disable-icmp', 'disable-snmp']);
+  const management = children(root['mgt-config'], ['users', 'password-complexity']);
+  const admin = soleEntry(management.users, 'admin');
+  const adminHash = admin.querySelector(':scope > phash')?.textContent.trim();
+  if (!adminHash || admin.querySelector(':scope > permissions > role-based > superuser')?.textContent.trim() !== 'yes') {
+    throw panError('PAN_CANDIDATE', 'Een lokaal admin-account met superuserrechten is vereist voor deze snapshot.');
+  }
+  const vsys = soleEntry(device.vsys, 'vsys1');
+  const virtual = children(vsys, ['rulebase', 'zone', 'import', ...cleanObjectRoots]);
+  const shared = children(root.shared, ['botnet', 'log-settings', ...cleanObjectRoots]);
+  const imported = children(children(virtual.import, ['network']).network, ['interface']);
+  for (const [area, roots] of [[virtual, ['zone', ...cleanObjectRoots]], [shared, cleanObjectRoots]]) {
+    for (const field of roots) {
+      if ([...area[field]?.children ?? []].some(entry => entry.localName !== 'entry')) throw shapeError();
+    }
+  }
+
+  const commands = [];
+  if (virtual.rulebase?.children.length) commands.push('delete rulebase');
+  commands.push(...removePANObjects(vsys, 'zone'));
+  if (imported.interface?.children.length) commands.push('delete import network interface');
+  if (system.route?.children.length || system.route?.textContent.trim()) commands.push('delete deviceconfig system route');
+  const network = device.network;
+  const emptyEthernet = network?.querySelector(':scope > interface > ethernet');
+  const networkIsClean = Boolean(emptyEthernet && !emptyEthernet.children.length &&
+    emptyEthernet.parentElement.children.length === 1 && [...network.children].every(node =>
+      node === emptyEthernet.parentElement || (node.localName === 'virtual-router' && !node.children.length)));
+  if (!networkIsClean) {
+    if (network) commands.push('delete network');
+    // De PA-440 vereist interface en ethernet, ook wanneer er geen poorten zijn geconfigureerd.
+    commands.push('set network virtual-router default', 'set network interface', 'delete network virtual-router default',
+      'set network interface ethernet ethernet1/1 link-state down', 'delete network interface ethernet ethernet1/1');
+  }
+  for (const field of cleanObjectRoots) {
+    commands.push(...removePANObjects(vsys, field));
+    if (root.shared) commands.push(...removePANObjects(root.shared, field, 'shared '));
+  }
+  if (shared.botnet?.children.length) commands.push('delete shared botnet');
+  if (shared['log-settings']?.children.length) commands.push('delete shared log-settings');
+  if (deviceconfig.setting?.children.length) commands.push('delete deviceconfig setting');
+  if (management['password-complexity']?.children.length) commands.push('delete mgt-config password-complexity');
+  for (const field of removableSystemRoots) {
+    if (system[field]?.children.length || system[field]?.textContent.trim()) commands.push(`delete deviceconfig system ${field}`);
+  }
+  if (system.type?.children.length !== 1 || system.type.firstElementChild?.localName !== 'static') {
+    commands.push('set deviceconfig system type static');
+  }
+  for (const [field, value] of Object.entries(cleanSystemValues)) {
+    if (system[field]?.textContent.trim() !== value) commands.push(`set deviceconfig system ${field} ${value}`);
+  }
+  for (const field of ['disable-icmp', 'disable-snmp']) {
+    if (services[field]) commands.push(`delete deviceconfig system service ${field}`);
+  }
+  for (const [field, value] of Object.entries(cleanServices)) {
+    if (services[field]?.textContent.trim() !== value) commands.push(`set deviceconfig system service ${field} ${value}`);
+  }
+  return {commands, users:management.users.outerHTML.replace(/>\s+</g, '><')};
+}
+
+export async function buildPANCleanConfig(exchange, {expectedDevice, canCommit = () => false, signal, onStage = () => {}} = {}) {
+  requirePANCommitPermission(canCommit);
+  const expected = {...expectedDevice};
+  if (!validIdentity(expected)) throw identityError();
+  const {device, prompt} = await inspectPAN(exchange, signal);
+  if (Object.keys(identityFields).some(field => device[field] !== expected[field])) throw identityError();
+  if (device.model.toUpperCase() !== 'PA-440' || panosTrain(device.version) !== '10.1') {
+    throw panError('PAN_MODEL', 'Maak blanco XML vereist een PA-440 met PAN-OS 10.1.');
+  }
+  const readCandidate = async (send, from) => planPANCleanBuild(await readPANCleanXML(send, from, signal, 'show config candidate', 'config'));
+  const original = await readCandidate(exchange, prompt);
+  const runningUsers = await readPANCleanXML(exchange, prompt, signal, 'show config running xpath mgt-config/users', 'users');
+  if (runningUsers.outerHTML.replace(/>\s+</g, '><') !== original.users) {
+    throw panError('PAN_CANDIDATE', 'Het admin-account of een andere accountinstelling is gewijzigd in de kandidaat. Controleer die wijziging afzonderlijk.');
+  }
+  return withPANScripting(exchange, prompt, signal, async send => {
+    requirePANCommitPermission(canCommit);
+    const configuration = await enterPANConfiguration(send, prompt, signal, true);
+    onStage('build');
+    for (const command of original.commands) {
+      const reply = await readPANAtPrompt(send, command, configuration, signal, 'het bouwen van de schone kandidaat', {scripting:true});
+      if (reply?.length !== 0) {
+        throw panError('PAN_CANDIDATE', `De firewall bevestigde “${command}” niet. Bekijk de console.`);
+      }
+    }
+    const result = original.commands.length ? await readCandidate(send, configuration) : original;
+    if (result.commands.length || result.users !== original.users) {
+      throw panError('PAN_CANDIDATE', 'De kandidaat bevat nog projectinstellingen of het admin-account is gewijzigd.');
+    }
+    onStage('validate');
+    const changes = await validatePANProfile(send, configuration, signal);
+    requirePANCommitPermission(canCommit);
+    onStage('save');
+    const name = `${PAN_CLEAN_SNAPSHOT}.xml`;
+    const saved = await readPANAtPrompt(send, `save config to ${name}`, configuration, signal,
+      'het opslaan van de schone snapshot', {timeoutMs:60000, scripting:true});
+    if (saved?.length !== 1 || saved[0].replace(/\.$/, '') !== `Config saved to ${name}`) {
+      throw panError('PAN_SNAPSHOT', 'De firewall heeft de opslag van de schone snapshot niet bevestigd. Bekijk de console.');
+    }
+    if (!changes) return {name, jobId:null};
+    requirePANCommitPermission(canCommit);
+    checkAbort(signal);
+    onStage('commit');
+    return {name, jobId:await commitPANCleanSnapshot(send, configuration, signal, {scripting:true})};
+  }, {followCommit:true});
 }
 
 export async function stagePAN(commands, exchange, {
