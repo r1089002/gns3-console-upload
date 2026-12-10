@@ -1,7 +1,7 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261210-activate-clean-config';
+import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261210-auto-pan-commit';
 import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261204-panos-routing-order';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -249,7 +249,10 @@ function render() {
   $('vpnKeyGateway').textContent = vpnGateway ?? '';
   vpnKey.disabled = !manualVPNKey || operation !== null || leaving;
   $('candidateUploadHelp').hidden = !prepared || selectedProfile().id === 'native';
-  $('upload').disabled = !targetKnown || !canCheck || !prepared || Boolean(waitingForVPNKey);
+  const upload = $('upload');
+  const uploadLabel = blockCommit.checked ? 'Naar candidate uploaden' : 'Uploaden en activeren';
+  if (upload.textContent !== uploadLabel) upload.textContent = uploadLabel;
+  upload.disabled = !targetKnown || !canCheck || !prepared || Boolean(waitingForVPNKey);
   $('stop').hidden = operation === null || clearingConfig;
   $('stop').textContent = operation?.label === 'Toestel controleren' ? 'Controle stoppen' : 'Upload stoppen';
   $('panosMethodLabel').hidden = !targetKnown;
@@ -418,7 +421,6 @@ function finishClose(owned, result, message) {
 async function closeConsole(owned, message) {
   if (session !== owned || ['closing', 'blocked'].includes(consoleState)) return;
   consoleState = 'closing';
-  blockCommit.checked = true;
   checkedDevice = null;
   invalidateMgtProfile();
   consoleInput.value = '';
@@ -561,6 +563,7 @@ panosCommands.onclick = event => {
   consoleInput.value = button.dataset.panCommand;
   submitManual();
 };
+blockCommit.addEventListener('change', render);
 consoleInput.onkeydown = event => {
   if (!event.isTrusted || event.isComposing) return;
   if (event.key === 'Enter') {
@@ -812,8 +815,6 @@ function runCleanConfig(event, build) {
       const text = signal.aborted ? (build ? 'Bouwen gestopt.' : 'Clear config gestopt.') : operationError(error);
       const guidance = committing && error?.code !== 'PAN_COMMIT' ? ' Controleer de commitstatus op de firewall.' : '';
       message(text + guidance, true);
-    } finally {
-      if (confirmed) blockCommit.checked = true;
     }
   });
 }
@@ -825,6 +826,7 @@ $('upload').onclick = event => {
   if (!event.isTrusted || $('upload').disabled) return;
   const checkedBeforeUpload = checkedDevice;
   const profile = selectedProfile();
+  const commitAfterStage = !blockCommit.checked;
   if (!profile?.commands?.length) return;
   let commands;
   try {
@@ -836,6 +838,7 @@ $('upload').onclick = event => {
   }
   vpnKey.value = '';
   let confirmed = 0;
+  let committing = false;
   progress(0, commands.length);
   status('Console voorbereiden en fysieke firewall controleren…', 'uploading', 'Upload actief');
   void runConsole('Upload actief', async (exchange, signal, prompt) => {
@@ -856,6 +859,7 @@ $('upload').onclick = event => {
       const result = await stagePAN(commands, exchange, {
         expectedDevice, requiredTrain:profile.train, requiredModel:actualModel, signal,
         fullProfile:profile.id !== 'native',
+        commitAfterStage, canCommit:() => !blockCommit.checked,
         onReplace() {
           if (leaving || signal.aborted) return;
           status('Bestaande kandidaat vervangen…', 'uploading', 'Upload actief');
@@ -863,6 +867,12 @@ $('upload').onclick = event => {
         onValidation() {
           if (leaving || signal.aborted) return;
           status('Alle opdrachten bevestigd. De firewall valideert de candidate…', 'uploading', 'Validatie actief');
+        },
+        onCommit() {
+          if (leaving || signal.aborted) return;
+          committing = true;
+          checkedDevice = null;
+          status('Validatie geslaagd. Wachten op het resultaat van de commitjob…', 'uploading', 'Commit actief');
         },
         onProgress(count, total) {
           if (leaving || signal.aborted) return;
@@ -872,16 +882,27 @@ $('upload').onclick = event => {
         }
       });
       if (leaving) return;
-      const completion = result.validated === true ? 'De firewall heeft de candidate gevalideerd.'
-        : result.validated === false ? 'De candidate komt overeen met de actieve config.'
-        : 'Bekijk en valideer de wijzigingen.';
-      status(`${result.count} van ${commands.length} opdrachten in de candidate bevestigd. ${completion}`, 'done',
-        result.validated ? 'Candidate gevalideerd' : 'Candidate bijgewerkt');
+      if (result.operationalPrompt) {
+        transcript.uploadIdentity = panPrompt(result.operationalPrompt);
+        transcript.observe(transcript.currentLine());
+      }
+      if (commitAfterStage) {
+        const completion = result.jobId ? `Configuratie actief. Commitjob ${result.jobId} is geslaagd.` :
+          'De configuratie was al actief.';
+        status(`${result.count} van ${commands.length} opdrachten bevestigd. ${completion}`, 'done', 'Configuratie actief');
+      } else {
+        const completion = result.validated === true ? 'De firewall heeft de candidate gevalideerd.'
+          : result.validated === false ? 'De candidate komt overeen met de actieve config.'
+          : 'Bekijk en valideer de wijzigingen.';
+        status(`${result.count} van ${commands.length} opdrachten in de candidate bevestigd. ${completion}`, 'done',
+          result.validated ? 'Candidate gevalideerd' : 'Candidate bijgewerkt');
+      }
     } catch (error) {
       if (leaving) return;
       const message = signal.aborted ? 'Upload gestopt.' : operationError(error);
       const guidance = ['PAN_VERSION', 'PAN_MODEL'].includes(error?.code) ? '' :
-        ' Controleer de candidate voordat je opnieuw begint.';
+        committing ? ' Controleer de commitstatus in de console voordat je opnieuw begint.' :
+          ' Controleer de kandidaat voordat je opnieuw begint.';
       status(`${message} ${confirmed} van ${commands.length} opdrachten bevestigd.${guidance}`,
         signal.aborted ? 'stopped' : 'error', signal.aborted ? 'Gestopt' : 'Upload onderbroken');
       return;

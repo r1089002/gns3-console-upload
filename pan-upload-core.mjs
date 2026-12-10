@@ -448,10 +448,10 @@ async function loadPANCleanSnapshot(exchange, prompt, signal) {
   }
 }
 
-async function commitPANCleanSnapshot(exchange, prompt, signal, {scripting = false} = {}) {
-  // The committed snapshot can change the hostname on this same serial session.
+async function commitPANCandidate(exchange, prompt, signal, {scripting = false} = {}) {
+  // The committed configuration can change the hostname on this same serial session.
   const read = async (command, timeoutMs) => {
-    const reply = await readCommand(exchange, command, signal, 'de Clear config-commit', timeoutMs);
+    const reply = await readCommand(exchange, command, signal, 'de PAN-OS-commit', timeoutMs);
     if (reply.prompt?.mode !== 'configuration' || reply.prompt.user !== prompt.user) return null;
     const body = commandBody(reply, command, prompt) ?? commandBody(reply, command, reply.prompt) ??
       (scripting ? reply.lines : null);
@@ -514,7 +514,7 @@ export async function clearPANConfig(exchange, {expectedDevice, canCommit = () =
       requirePANCommitPermission(canCommit);
       checkAbort(signal);
       onStage('commit');
-      jobId = await commitPANCleanSnapshot(send, configuration, signal);
+      jobId = await commitPANCandidate(send, configuration, signal);
     }
   } finally {
     if (!signal?.aborted && currentPrompt?.mode === 'configuration' && currentPrompt.user === prompt.user) {
@@ -673,13 +673,14 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, canCommit =
     requirePANCommitPermission(canCommit);
     checkAbort(signal);
     onStage('commit');
-    return {name, jobId:await commitPANCleanSnapshot(send, configuration, signal, {scripting:true})};
+    return {name, jobId:await commitPANCandidate(send, configuration, signal, {scripting:true})};
   }, {followCommit:true});
 }
 
 export async function stagePAN(commands, exchange, {
   expectedDevice, requiredTrain, requiredModel, signal, onProgress = () => {},
   fullProfile = false, validateAfterStage = false, onReplace = () => {}, onValidation = () => {},
+  commitAfterStage = false, canCommit = () => false, onCommit = () => {},
 } = {}) {
   if (!Array.isArray(commands) || !commands.length) throw panError('PAN_INPUT', 'Voeg minstens één PAN-OS-set-opdracht toe.');
   const queue = Array.from(commands, (command, index) => checkedCommand(command, index + 1));
@@ -703,7 +704,7 @@ export async function stagePAN(commands, exchange, {
     throw panError('PAN_CANDIDATE', 'Er staan al wijzigingen in de candidate. Bekijk ze in de console.');
   }
   const cleanup = fullProfile ? await planPANReplacement(queue, exchange, prompt, signal) : [];
-  const scripting = fullProfile || validateAfterStage;
+  const scripting = fullProfile || validateAfterStage || commitAfterStage;
   const configurationPrompt = `${prompt.text.slice(0, -1)}#`;
   const apply = async send => {
     const configuration = await enterPANConfiguration(send, prompt, signal, scripting);
@@ -720,11 +721,15 @@ export async function stagePAN(commands, exchange, {
       onProgress(index + 1, queue.length);
       checkAbort(signal);
     }
-    if (scripting) {
-      onValidation();
-      return {count:queue.length, validated:await validatePANProfile(send, configuration, signal)};
-    }
-    return {count:queue.length};
+    if (!scripting) return {count:queue.length};
+    onValidation();
+    const validated = await validatePANProfile(send, configuration, signal);
+    if (!commitAfterStage || !validated) return {count:queue.length, validated};
+    requirePANCommitPermission(canCommit);
+    checkAbort(signal);
+    onCommit();
+    const jobId = await commitPANCandidate(send, configuration, signal, {scripting:true});
+    return {count:queue.length, validated, jobId};
   };
-  return scripting ? withPANScripting(exchange, prompt, signal, apply) : apply(exchange);
+  return scripting ? withPANScripting(exchange, prompt, signal, apply, {followCommit:commitAfterStage}) : apply(exchange);
 }
