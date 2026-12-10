@@ -13,6 +13,7 @@ const consoleInput = $('console-input');
 const consoleOutput = $('console-output');
 const panosCommands = $('panosCommands');
 const consoleShortcuts = panosCommands.querySelectorAll('button[data-pan-command]');
+const jobsShortcut = $('panJobsShortcut');
 const blockCommit = $('block-commit');
 const uploadMethod = $('panosMethod');
 const targetVersion = $('panosTarget');
@@ -35,10 +36,13 @@ const states = {
 };
 const loginPrompt = /^(?:[\w.-]+\s+)?(?:login|username):$/i;
 const passwordPrompt = /^(?:enter\s+)?(?:(?:a\s+)?(?:old|new|current|confirm|re-enter)\s+)?password\s*:$/i;
+const queuedPANJob = /^(?:Validate|Commit) job enqueued with jobid (\d{1,10})\.?$/i;
+const activePANCommit = /^Commit job (\d{1,10}) is in progress\b/i;
 
 class PANTranscript extends ConsoleTranscript {
   constructor() {
     super({showSensitive:true});
+    this.lastJobId = null;
   }
 
   promptForLine(line) {
@@ -54,6 +58,11 @@ class PANTranscript extends ConsoleTranscript {
     this.login = loginPrompt.test(line);
     this.password = passwordPrompt.test(line);
     this.more = PAN_PAGER_PROMPT.test(line);
+    if (this.login) this.lastJobId = null;
+    if (!this.protectUploadOutput && this.mode !== 'secret' && line !== this.sensitiveInput) {
+      const job = queuedPANJob.exec(line) ?? activePANCommit.exec(line);
+      if (job) this.lastJobId = job[1];
+    }
   }
 
   beginInput(value, options) {
@@ -218,7 +227,12 @@ function render() {
   consoleInput.disabled = !manual || transcript.more;
   $('console-enter').disabled = consoleInput.disabled;
   $('console-interrupt').disabled = !manual;
-  for (const button of consoleShortcuts) button.disabled = !canRead || prompt.mode !== button.dataset.panMode;
+  const jobsCommand = `${prompt?.mode === 'configuration' ? 'run ' : ''}show jobs ${transcript.lastJobId ? `id ${transcript.lastJobId}` : 'all'}`;
+  if (jobsShortcut.dataset.panCommand !== jobsCommand) {
+    jobsShortcut.dataset.panCommand = jobsCommand;
+    jobsShortcut.textContent = jobsCommand;
+  }
+  for (const button of consoleShortcuts) button.disabled = !canRead || (button !== jobsShortcut && prompt.mode !== button.dataset.panMode);
   blockCommit.disabled = !idle || (!open && consoleState !== 'closed');
   $('console-more').hidden = !manual || !transcript.more || transcript.mode === 'upload';
   $('checkDevice').hidden = showMgt;
@@ -545,8 +559,7 @@ panosCommands.onclick = event => {
   const button = event.target.closest('button[data-pan-command]');
   if (!event.isTrusted || !button || button.disabled) return;
   consoleInput.value = button.dataset.panCommand;
-  consoleInput.focus();
-  consoleInput.setSelectionRange(consoleInput.value.length, consoleInput.value.length);
+  submitManual();
 };
 consoleInput.onkeydown = event => {
   if (!event.isTrusted || event.isComposing) return;

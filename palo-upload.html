@@ -8,7 +8,7 @@
   <title>Upload Palo Alto config · Project 2026</title>
   <link rel="stylesheet" href="style.css?v=20261130-core-upload-1">
   <link rel="stylesheet" href="pan-upload.css?v=20261210-pan-shortcuts">
-  <script type="module" src="pan-upload-page.mjs?v=20261210-pan-shortcuts"></script>
+  <script type="module" src="pan-upload-page.mjs?v=20261210-run-pan-shortcuts"></script>
 </head>
 <body>
 <main class="upload-app" id="app" data-phase="waiting">
@@ -147,7 +147,7 @@
       <p id="clearConfigStatus" class="console-message" role="status">Bevestig het toestel om een schone snapshot te maken of te laden en te activeren.</p>
       <details id="panosCommands" class="panos-disclosure">
         <summary>PAN-OS-commando’s</summary>
-        <p class="progress-note panos-command-hint">Klik om een commando klaar te zetten. Verstuur het zelf met Enter.</p>
+        <p class="progress-note panos-command-hint">Een klik verstuurt het commando meteen naar de firewall.</p>
         <div class="panos-command-shortcuts">
           <button class="secondary" type="button" data-pan-mode="operational" data-pan-command="configure" disabled>configure</button>
           <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="load config from ?" disabled>load config from ?</button>
@@ -155,7 +155,7 @@
           <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="show deviceconfig system" disabled>show deviceconfig system</button>
           <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="show network interface ethernet" disabled>show network interface ethernet</button>
           <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="validate full" disabled>validate full</button>
-          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="run show jobs id " disabled>run show jobs id …</button>
+          <button id="panJobsShortcut" class="secondary" type="button" data-pan-command="show jobs all" disabled>show jobs all</button>
           <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="commit" disabled>commit</button>
         </div>
       </details>
