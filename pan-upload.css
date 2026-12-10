@@ -91,6 +91,23 @@
   margin: 0 10px 10px;
 }
 
+.panos-command-hint { margin: 0 12px 8px; }
+
+.panos-command-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 12px 12px;
+}
+
+.upload-app .panos-command-shortcuts button {
+  max-width: 100%;
+  padding: 6px 9px;
+  font-family: Consolas, 'Courier New', monospace;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
 .panos-identity {
   display: flex;
   flex-wrap: wrap;

@@ -11,6 +11,8 @@ import { MGT_LAPTOP_IP, mgtAddressFor, readMGTProfile } from './pan-xml-mgt.mjs?
 const $ = id => document.getElementById(id);
 const consoleInput = $('console-input');
 const consoleOutput = $('console-output');
+const panosCommands = $('panosCommands');
+const consoleShortcuts = panosCommands.querySelectorAll('button[data-pan-command]');
 const blockCommit = $('block-commit');
 const uploadMethod = $('panosMethod');
 const targetVersion = $('panosTarget');
@@ -216,6 +218,7 @@ function render() {
   consoleInput.disabled = !manual || transcript.more;
   $('console-enter').disabled = consoleInput.disabled;
   $('console-interrupt').disabled = !manual;
+  for (const button of consoleShortcuts) button.disabled = !canRead || prompt.mode !== button.dataset.panMode;
   blockCommit.disabled = !idle || (!open && consoleState !== 'closed');
   $('console-more').hidden = !manual || !transcript.more || transcript.mode === 'upload';
   $('checkDevice').hidden = showMgt;
@@ -537,6 +540,13 @@ $('console-more').onclick = event => {
 };
 $('console-interrupt').onclick = event => {
   if (event.isTrusted) void writeManual('\x03');
+};
+panosCommands.onclick = event => {
+  const button = event.target.closest('button[data-pan-command]');
+  if (!event.isTrusted || !button || button.disabled) return;
+  consoleInput.value = button.dataset.panCommand;
+  consoleInput.focus();
+  consoleInput.setSelectionRange(consoleInput.value.length, consoleInput.value.length);
 };
 consoleInput.onkeydown = event => {
   if (!event.isTrusted || event.isComposing) return;

@@ -7,8 +7,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Upload Palo Alto config · Project 2026</title>
   <link rel="stylesheet" href="style.css?v=20261130-core-upload-1">
-  <link rel="stylesheet" href="pan-upload.css?v=20261210-clear-config">
-  <script type="module" src="pan-upload-page.mjs?v=20261210-activate-clean-config"></script>
+  <link rel="stylesheet" href="pan-upload.css?v=20261210-pan-shortcuts">
+  <script type="module" src="pan-upload-page.mjs?v=20261210-pan-shortcuts"></script>
 </head>
 <body>
 <main class="upload-app" id="app" data-phase="waiting">
@@ -145,6 +145,20 @@
       </div>
       <p id="console-message" class="console-message" role="status">Sluit de USB-consolekabel aan, sluit PuTTY en klik op Verbinden.</p>
       <p id="clearConfigStatus" class="console-message" role="status">Bevestig het toestel om een schone snapshot te maken of te laden en te activeren.</p>
+      <details id="panosCommands" class="panos-disclosure">
+        <summary>PAN-OS-commando’s</summary>
+        <p class="progress-note panos-command-hint">Klik om een commando klaar te zetten. Verstuur het zelf met Enter.</p>
+        <div class="panos-command-shortcuts">
+          <button class="secondary" type="button" data-pan-mode="operational" data-pan-command="configure" disabled>configure</button>
+          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="load config from ?" disabled>load config from ?</button>
+          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="load config from Clean-Install-Configuration.xml" disabled>load config from Clean-Install-Configuration.xml</button>
+          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="show deviceconfig system" disabled>show deviceconfig system</button>
+          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="show network interface ethernet" disabled>show network interface ethernet</button>
+          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="validate full" disabled>validate full</button>
+          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="run show jobs id " disabled>run show jobs id …</button>
+          <button class="secondary" type="button" data-pan-mode="configuration" data-pan-command="commit" disabled>commit</button>
+        </div>
+      </details>
       <dialog id="clearConfigConfirm" aria-labelledby="clearConfigTitle" aria-describedby="clearConfigTarget clearConfigEffect">
         <h2 id="clearConfigTitle">Clear config uitvoeren?</h2>
         <p id="clearConfigTarget"></p>
