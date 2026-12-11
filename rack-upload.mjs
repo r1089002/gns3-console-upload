@@ -206,7 +206,7 @@ function select(entry, allowPrevious = false) {
   const panosPage = firewallUploader.value === 'pa220' ? './pa220-upload.html' : './palo-upload.html';
   const url = new URL(entry.kind === 'panos' ? panosPage : './upload.html', location.href);
   url.searchParams.set('rack', '1');
-  url.searchParams.set('v', entry.kind === 'panos' ? '20261211-pan-config-audit' : '20261208-switch-admin-1');
+  url.searchParams.set('v', entry.kind === 'panos' ? '20261211-pa220-console-redraw' : '20261208-switch-admin-1');
   if (token.test(launch)) url.searchParams.set('launch', launch);
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');

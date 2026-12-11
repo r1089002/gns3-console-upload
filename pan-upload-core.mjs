@@ -84,7 +84,10 @@ export function preparePAN(text) {
 
 function responseLines(output) {
   if (typeof output !== 'string') return [];
-  return output.replace(/\u001b\[[0-9;]*[Km]/g, '').split(/\r\n?|\n/)
+  // PAN-OS 10.2 on the PA-220 pads erase-line with three NULs on command redraws.
+  // Keep other control bytes and still require the exact prompt and command in commandBody.
+  return output.replace(/^\u001b\[K\u0000{3}(?=[\w.@-]+@[\w.-]+[>#][ \t]+\S)/gm, '')
+    .replace(/\u001b\[[0-9;]*[Km]/g, '').split(/\r\n?|\n/)
     .map(line => line.replace(/^[ \t]+|[ \t]+$/g, '')).filter(Boolean);
 }
 
