@@ -1,8 +1,8 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261211-pa220-uploader';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261204-panos-routing-order';
+import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261211-pan-config-audit';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261211-pan-config-audit';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
 import { showCacheVerification } from './cache-verification.mjs?v=20261128-audit-1';
@@ -47,7 +47,9 @@ class PANTranscript extends ConsoleTranscript {
   }
 
   promptForLine(line) {
-    const prompt = panPrompt(line);
+    // Some consoles redraw the previous terminator before the same manual prompt.
+    const redraw = this.mode === 'manual' && this.manualPrompt && line === this.manualPrompt.at(-1) + this.manualPrompt;
+    const prompt = panPrompt(redraw ? this.manualPrompt : line);
     if (this.mode === 'upload' && (prompt?.user !== this.uploadIdentity?.user ||
       prompt?.hostname !== this.uploadIdentity?.hostname)) return null;
     return prompt;
@@ -67,6 +69,7 @@ class PANTranscript extends ConsoleTranscript {
   }
 
   beginInput(value, options) {
+    this.manualPrompt = !options?.password && value ? this.prompt : '';
     const continueUpload = this.mode === 'upload' && value === '';
     const privateOutput = this.protectUploadOutput;
     super.beginInput(value, options);
@@ -129,8 +132,8 @@ function status(message, phase = 'waiting', label = 'Wacht op console') {
   $('uploadStatus').classList.toggle('error', phase === 'error' || phase === 'stopped');
 }
 
-function progress(count, total) {
-  const percent = total ? Math.floor(count / total * 100) : 0;
+function progress(count, total, finished = false) {
+  const percent = total ? Math.min(finished ? 100 : 99, Math.floor(count / total * 100)) : 0;
   $('uploadProgress').value = percent;
   $('uploadValue').textContent = `${percent}%`;
 }
@@ -143,8 +146,10 @@ function clearReview() {
   $('configCount').textContent = 'Nog geen opdrachten klaargezet.';
 }
 
-function showPrepared(commands) {
-  $('configCount').textContent = `${commands.length} ${commands.length === 1 ? 'opdracht' : 'opdrachten'} klaargezet.`;
+function showPrepared({commands, vpnGateway}) {
+  const count = commands.length + (vpnGateway ? 1 : 0);
+  $('configCount').textContent = `${count} ${count === 1 ? 'opdracht' : 'opdrachten'} klaargezet.` +
+    (vpnGateway ? ' Inclusief één VPN-opdracht die bij verzending wordt ingevuld.' : '');
   $('configPreview').textContent = commands.join('\n');
   $('configPreview').hidden = false;
   $('previewDetails').hidden = false;
@@ -190,7 +195,7 @@ function showCachedProfile() {
   $('panosTargetNote').textContent = profile.note ?? '';
   $('panosTargetNote').hidden = !profile.note;
   if (profile.commands?.length) {
-    showPrepared(profile.commands);
+    showPrepared(profile);
     status('Bekijk de klaargezette regels en meld je aan op de USB-console.', 'ready', 'Regels klaargezet');
   } else {
     clearReview();
@@ -893,7 +898,26 @@ $('upload').onclick = event => {
       if (commitAfterStage) {
         const completion = result.jobId ? `Configuratie actief. Commitjob ${result.jobId} is geslaagd.` :
           'De configuratie was al actief.';
-        status(`${result.count} van ${commands.length} opdrachten bevestigd. ${completion}`, 'done', 'Configuratie actief');
+        let verified = '';
+        if (profile.id !== 'native') {
+          status('Toestel en actieve hostnaam controleren…', 'uploading', 'Nacontrole');
+          const active = result.operationalPrompt && await identifyPAN(exchange, {
+            signal, identityPrompt:isPA220 ? result.operationalPrompt : undefined,
+          }).catch(() => null);
+          if (leaving || signal.aborted) return;
+          const sameDevice = active && active.serial === expectedDevice.serial && active.model === expectedDevice.model &&
+            active.version === expectedDevice.version;
+          if (!sameDevice || active.hostname.toUpperCase() !== target) {
+            const outcome = result.jobId ? `Commitjob ${result.jobId} is geslaagd.` : 'PAN-OS meldt geen wijzigingen.';
+            const reason = sameDevice ? `Actieve hostnaam ${active.hostname}, verwacht ${target}.` :
+              `Het toestel en de actieve hostnaam ${target} konden niet worden bevestigd.`;
+            status(`${outcome} ${reason} Controleer de firewall voordat je opnieuw uploadt.`, 'error', 'Nacontrole mislukt');
+            return;
+          }
+          checkedDevice = active;
+          verified = ` Hostnaam ${active.hostname} bevestigd.`;
+        }
+        status(`${result.count} van ${commands.length} opdrachten bevestigd. ${completion}${verified}`, 'done', 'Configuratie actief');
       } else {
         const completion = result.validated === true ? 'De firewall heeft de candidate gevalideerd.'
           : result.validated === false ? 'De candidate komt overeen met de actieve config.'
@@ -901,6 +925,7 @@ $('upload').onclick = event => {
         status(`${result.count} van ${commands.length} opdrachten in de candidate bevestigd. ${completion}`, 'done',
           result.validated ? 'Candidate gevalideerd' : 'Candidate bijgewerkt');
       }
+      progress(result.count, commands.length, true);
     } catch (error) {
       if (leaving) return;
       const message = signal.aborted ? 'Upload gestopt.' : operationError(error);
@@ -935,6 +960,10 @@ async function applyCacheSource(data) {
     }
     const commands = preparePAN(data.config);
     let profiles = await preparePANUploadProfiles(commands, target, train);
+    if (!profiles.some(profile => profile.commands?.length)) {
+      status('Geen geldige verzendlijst. Controleer of de hostnaam en de geselecteerde firewall overeenkomen.', 'error', 'Bron geweigerd');
+      return;
+    }
     if (isPA220) {
       profiles = profiles.filter(profile => profile.models.includes('PA-220')).map(profile => ({
         ...profile, models:['PA-220'], label:`PAN-OS ${profile.train} · PA-220`,

@@ -364,6 +364,13 @@ async function planPANReplacement(queue, exchange, prompt, signal) {
   if (!queue.some(command => command.startsWith('set zone '))) return [];
   const vsys = await withPANXmlOutput(exchange, prompt, signal, () => readPANVirtualSystem(exchange, prompt, signal));
   const commands = [];
+  // A partial export must never erase a complete set of active project rules.
+  for (const kind of ['security', 'nat']) {
+    if (vsys.querySelector(`:scope > rulebase > ${kind} > rules > entry`) &&
+        !queue.some(line => line.startsWith(`set rulebase ${kind} rules `))) {
+      throw panError('PAN_CANDIDATE', `De firewall heeft ${kind}-regels die volledig ontbreken in de upload. Controleer de Configcache-bron.`);
+    }
+  }
   if (vsys.querySelector(':scope > rulebase')) commands.push('delete rulebase');
   commands.push('delete deviceconfig system route', ...removePANObjects(vsys, 'zone'));
   if (vsys.querySelector(':scope > import > network > interface')) commands.push('delete import network interface');

@@ -1,4 +1,4 @@
-import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261203-panos-overwrite-ready';
+import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261211-pan-config-audit';
 
 export const PA440_101_TRAIN = '10.1';
 
@@ -11,7 +11,23 @@ const schoolModels = ['PA-440', 'PA-220'];
 const vmMacSetting = /^set deviceconfig setting auto-mac-detect (?:yes|no)$/;
 const explicitTunnelMode = /^set network tunnel ipsec [\w.-]+ ipsec-mode tunnel$/;
 const ipsecMode = /^set network tunnel ipsec \S+ ipsec-mode /;
-const hostnameSetting = 'set deviceconfig system hostname ';
+const hostnameSetting = /^set +deviceconfig +system +(?:hostname|host-name)(?: +|$)/i;
+
+function matchesProject(commands, device) {
+  const settings = commands.filter(command => hostnameSetting.test(command));
+  if (!settings.length) return true; // The USB export normally omits management fields.
+  if (settings.length !== 1) return false;
+  const value = settings[0].replace(hostnameSetting, '').replace(/^(["'])([^"']+)\1$/, '$2');
+  return value.replace('_', '-').toUpperCase() === device;
+}
+
+function snmpNote(commands) {
+  const v3 = /^set +deviceconfig +system +snmp-setting +access-setting +version +v3 +(views|users) +/;
+  const paths = new Set(commands.map(line => v3.exec(line)?.[1]));
+  return paths.has('views') && !paths.has('users')
+    ? ' USB stuurt de SNMPv3-view mee. De Zabbix-gebruiker en sleutels moeten al aanwezig zijn of apart worden ingesteld.'
+    : '';
+}
 const emptySharedHeader = /^set shared (?:application|application-group|service|service-group)$/;
 const interfaceDependent = /^set (?:deviceconfig system route service|network (?:ike gateway|tunnel (?:ipsec|gre))) /;
 const routerMembership = /^set network virtual-router [\w.-]+ interface /;
@@ -19,7 +35,7 @@ const redistributionProfile = /^set network virtual-router [\w.-]+ protocol redi
 const routingPrerequisite = /^set network virtual-router (?:[\w.-]+|"[^"]+") protocol (?:bgp (?:router-id|local-as)|ospf router-id) /;
 const lldpAddress = /^set network profiles lldp-profile [\w.-]+ option-tlvs management-address iplist [\w.-]+ /;
 const lldpAssignment = /^set network interface ethernet \S+ layer3 lldp /;
-const ikeIdType = /^(set network ike gateway [\w.-]+ (?:local|peer)-id) type ipaddr$/;
+const ikeIdPart = /^(set network ike gateway [\w.-]+ (?:local|peer)-id) (type ipaddr|id .+)$/;
 const ikeGateway = /^set network ike gateway ([\w.-]+) (.+)$/;
 
 function filterPAN10Defaults(commands) {
@@ -31,22 +47,27 @@ export async function preparePa440101(commands, device) {
 }
 
 function combineIkeIdentities(commands) {
-  const combined = [];
-  for (let index = 0; index < commands.length; index += 1) {
-    const command = commands[index];
-    const identity = ikeIdType.exec(command);
-    if (!identity) {
-      combined.push(command);
-      continue;
-    }
-    const prefix = `${identity[1]} id `;
-    const value = commands[index + 1];
-    if (!value?.startsWith(prefix)) return null;
-    // PAN-OS can require the ID type and value together when creating the identity.
-    combined.push(`${command} id ${value.slice(prefix.length)}`);
-    index += 1;
+  // Pair by gateway and side. A cache refresh may change line order.
+  const pairs = new Map();
+  const merged = new Map();
+  for (const [index, command] of commands.entries()) {
+    const match = ikeIdPart.exec(command);
+    if (!match) continue;
+    const [, prefix, part] = match;
+    const pair = pairs.get(prefix) ?? {};
+    const field = part === 'type ipaddr' ? 'type' : 'value';
+    if (pair[field] !== undefined) return null;
+    pair[field] = index;
+    pairs.set(prefix, pair);
   }
-  return combined;
+  for (const [prefix, {type, value}] of pairs) {
+    if (type === undefined) continue; // A different ID type is passed through unchanged.
+    if (value === undefined) return null;
+    const field = prefix + ' id ';
+    merged.set(Math.min(type, value), commands[type] + ' id ' + commands[value].slice(field.length));
+    merged.set(Math.max(type, value), null);
+  }
+  return commands.map((line, index) => merged.has(index) ? merged.get(index) : line).filter(Boolean);
 }
 
 function orderSchoolCommands(commands) {
@@ -99,11 +120,10 @@ function validatedCommands(commands) {
 }
 
 function translateSchoolCommands(source, device) {
-  if (!source || source.some(command =>
-    (command.startsWith(hostnameSetting) &&
-      command.slice(hostnameSetting.length).replace(/^["']|["']$/g, '').toUpperCase() !== device) ||
-    (ipsecMode.test(command) && !explicitTunnelMode.test(command)))) return null;
-  return orderSchoolCommands(filterPAN10Defaults(source));
+  if (!source || !matchesProject(source, device) ||
+      source.some(command => ipsecMode.test(command) && !explicitTunnelMode.test(command))) return null;
+  const settings = filterPAN10Defaults(source).filter(command => !hostnameSetting.test(command));
+  return orderSchoolCommands(['set deviceconfig system hostname ' + device, ...settings]);
 }
 
 function missingVpnGateway(commands) {
@@ -135,7 +155,8 @@ export function preparePANProfileCommands({commands, vpnGateway}, key) {
 
 export async function preparePANUploadProfiles(commands, deviceName, sourceTrain) {
   const train = panosTrain(sourceTrain);
-  const source = train && projectFirewalls.has(deviceName) ? validatedCommands(commands) : null;
+  const input = train && projectFirewalls.has(deviceName) ? validatedCommands(commands) : null;
+  const source = input && matchesProject(input, deviceName) ? input : null;
   // Both school trains use legacy routing and the implicit IPsec tunnel mode.
   const translated = train === '11.2' ? translateSchoolCommands(source, deviceName) : null;
   const vpnGateway = missingVpnGateway(translated);
@@ -148,7 +169,7 @@ export async function preparePANUploadProfiles(commands, deviceName, sourceTrain
       models:[...schoolModels],
       commands:translated?.slice() ?? null,
       vpnGateway,
-      note:translated ? 'Controleer de poort- en zonetoewijzing van deze Configcache-kopie.'
+      note:translated ? 'Controleer de poort- en zonetoewijzing van deze Configcache-kopie.' + snmpNote(translated)
         : `Deze Configcache-kopie kan niet worden vertaald naar PAN-OS ${targetTrain}.`,
     })),
     {
@@ -157,7 +178,7 @@ export async function preparePANUploadProfiles(commands, deviceName, sourceTrain
       train,
       models:['PA-VM'],
       commands:source,
-      note:'Gebruikt de oorspronkelijke cacheopdrachten op een PA-VM met dezelfde PAN-OS-reeks.',
+      note:'Gebruikt de oorspronkelijke cacheopdrachten op een PA-VM met dezelfde PAN-OS-reeks.' + snmpNote(source ?? []),
     },
   ];
 }
