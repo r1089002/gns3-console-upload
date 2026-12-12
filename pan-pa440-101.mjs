@@ -1,4 +1,4 @@
-import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261211-pa220-console-redraw';
+import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261212-pa220-post-commit';
 
 export const PA440_101_TRAIN = '10.1';
 

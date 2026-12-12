@@ -178,9 +178,9 @@ function parsePANResultXml(output) {
   return document.querySelector('parsererror') ? null : document.querySelector('response[status="success"] > result');
 }
 
-async function readPANXmlIdentity(exchange, prompt, signal) {
+async function readPANXmlIdentity(exchange, prompt, signal, timeoutMs) {
   return withPANXmlOutput(exchange, prompt, signal, async () => {
-    const reply = await readCommand(exchange, 'show system info', signal, 'de toestelcontrole via XML');
+    const reply = await readCommand(exchange, 'show system info', signal, 'de toestelcontrole via XML', timeoutMs);
     const result = parsePANResultXml(reply.output);
     const system = result?.firstElementChild;
     if (reply.prompt?.text !== prompt.text || result?.children.length !== 1 || system?.localName !== 'system') throw identityError();
@@ -189,16 +189,24 @@ async function readPANXmlIdentity(exchange, prompt, signal) {
       const matches = fields.filter(node => node.localName === field);
       return [key, matches.length === 1 && !matches[0].children.length ? matches[0].textContent.trim() : undefined];
     }));
-  });
+  }, {timeoutMs});
 }
 
-async function inspectPAN(exchange, signal, identityPrompt) {
+async function inspectPAN(exchange, signal, identityPrompt, {afterCommit = false} = {}) {
   if (identityPrompt !== undefined) {
     const prompt = panPrompt(identityPrompt);
     if (prompt?.mode !== 'operational') {
       throw panError('PAN_PROMPT', 'Open de operationele PAN-OS-prompt (>) en controleer de firewall opnieuw.');
     }
-    const device = await readPANXmlIdentity(exchange, prompt, signal);
+    // The PA-220 can re-enable paging and answer more slowly after a commit.
+    const timeoutMs = afterCommit ? 60000 : undefined;
+    if (afterCommit) {
+      const pager = await readCommand(exchange, 'set cli pager off', signal, 'de paginering vóór de nacontrole', timeoutMs);
+      if (pager.prompt?.text !== prompt.text || pager.lines.some(line => /^(?:Invalid syntax|Unknown command|Server error|Error:)/i.test(line))) {
+        throw identityError();
+      }
+    }
+    const device = await readPANXmlIdentity(exchange, prompt, signal, timeoutMs);
     if (!validIdentity(device) || device.hostname.toLowerCase() !== prompt.hostname.toLowerCase()) throw identityError();
     if (device.model.toUpperCase() !== 'PA-220') {
       throw panError('PAN_MODEL', `De PA220 uploader vereist een PA-220. De console meldt ${device.model}.`);
@@ -224,8 +232,8 @@ async function inspectPAN(exchange, signal, identityPrompt) {
   return {device, prompt:response.prompt};
 }
 
-export async function identifyPAN(exchange, {signal, identityPrompt} = {}) {
-  return (await inspectPAN(exchange, signal, identityPrompt)).device;
+export async function identifyPAN(exchange, {signal, identityPrompt, afterCommit = false} = {}) {
+  return (await inspectPAN(exchange, signal, identityPrompt, {afterCommit})).device;
 }
 
 async function inspectPA440Console(exchange, promptText, signal) {
@@ -256,15 +264,15 @@ async function readPANOperational(exchange, command, prompt, signal, step, timeo
   return {body, output:response.output};
 }
 
-async function withPANXmlOutput(exchange, prompt, signal, read) {
+async function withPANXmlOutput(exchange, prompt, signal, read, {timeoutMs} = {}) {
   const command = `${prompt.mode === 'configuration' ? 'run ' : ''}set cli op-command-xml-output`;
-  const enabled = await readCommand(exchange, `${command} on`, signal, 'het instellen van XML-uitvoer');
+  const enabled = await readCommand(exchange, `${command} on`, signal, 'het instellen van XML-uitvoer', timeoutMs);
   if (enabled.prompt?.text !== prompt.text) throw identityError();
   try {
     return await read();
   } finally {
     if (!signal?.aborted) {
-      const restored = await readCommand(exchange, `${command} off`, signal, 'het herstellen van de console-uitvoer');
+      const restored = await readCommand(exchange, `${command} off`, signal, 'het herstellen van de console-uitvoer', timeoutMs);
       if (restored.prompt?.text !== prompt.text) throw identityError();
     }
   }
@@ -441,7 +449,7 @@ async function withPANScripting(exchange, prompt, signal, run, {followCommit = f
   return followCommit ? {...result, operationalPrompt} : result;
 }
 
-async function validatePANProfile(exchange, prompt, signal) {
+async function validatePANProfile(exchange, prompt, signal, {queryTimeoutMs} = {}) {
   const operation = 'de PAN-OS-validatie';
   const started = await readPANAtPrompt(exchange, 'validate full', prompt, signal, operation, {timeoutMs:60000, scripting:true});
   const id = started?.map(line => /^Validate job enqueued with jobid (\d{1,10})$/i.exec(line)?.[1]).find(Boolean);
@@ -453,7 +461,8 @@ async function validatePANProfile(exchange, prompt, signal) {
 
   const deadline = performance.now() + 180000;
   do {
-    const output = await readPANAtPrompt(exchange, `run show jobs id ${id}`, prompt, signal, operation, {scripting:true});
+    const output = await readPANAtPrompt(exchange, `run show jobs id ${id}`, prompt, signal, operation,
+      {timeoutMs:queryTimeoutMs, scripting:true});
     const result = output?.map(line => /\b(\d+)\s+Validate\s+(PEND|ACT|FIN)\s+(PEND|OK|FAIL)\b/.exec(line))
       .find(row => row?.[1] === id);
     if (!result) throw panError('PAN_VALIDATION', `Het resultaat van validatiejob ${id} is niet te lezen.`);
@@ -493,7 +502,7 @@ async function loadPANCleanSnapshot(exchange, prompt, signal) {
   }
 }
 
-async function commitPANCandidate(exchange, prompt, signal, {scripting = false} = {}) {
+async function commitPANCandidate(exchange, prompt, signal, {scripting = false, commandTimeoutMs = 300000} = {}) {
   // The committed configuration can change the hostname on this same serial session.
   const read = async (command, timeoutMs) => {
     const reply = await readCommand(exchange, command, signal, 'de PAN-OS-commit', timeoutMs);
@@ -503,7 +512,7 @@ async function commitPANCandidate(exchange, prompt, signal, {scripting = false} 
     prompt = reply.prompt;
     return body;
   };
-  const started = await read('commit', 300000);
+  const started = await read('commit', commandTimeoutMs);
   const id = started?.map(line => /^Commit job (\d{1,10}) is in progress\b/i.exec(line)?.[1] ??
     /^Commit job enqueued with jobid (\d{1,10})\.?$/i.exec(line)?.[1]).find(Boolean);
   if (!id) throw panError('PAN_COMMIT', 'De firewall gaf geen herkenbare commitjob terug. Controleer de commitstatus in de console.');
@@ -768,12 +777,16 @@ export async function stagePAN(commands, exchange, {
     }
     if (!scripting) return {count:queue.length};
     onValidation();
-    const validated = await validatePANProfile(send, configuration, signal);
+    // On the PA-220 a job status reply can outlast the normal serial deadline.
+    const isPA220 = device.model.toUpperCase() === 'PA-220';
+    const validationOptions = isPA220 ? {queryTimeoutMs:60000} : undefined;
+    const validated = await validatePANProfile(send, configuration, signal, validationOptions);
     if (!commitAfterStage || !validated) return {count:queue.length, validated};
     requirePANCommitPermission(canCommit);
     checkAbort(signal);
     onCommit();
-    const jobId = await commitPANCandidate(send, configuration, signal, {scripting:true});
+    const jobId = await commitPANCandidate(send, configuration, signal,
+      {scripting:true, commandTimeoutMs:isPA220 ? 540000 : undefined});
     return {count:queue.length, validated, jobId};
   };
   return scripting ? withPANScripting(exchange, prompt, signal, apply, {followCommit:commitAfterStage}) : apply(exchange);
