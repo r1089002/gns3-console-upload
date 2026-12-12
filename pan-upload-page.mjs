@@ -10,6 +10,7 @@ import { MGT_LAPTOP_IP, mgtAddressFor, readMGTProfile } from './pan-xml-mgt.mjs?
 
 const $ = id => document.getElementById(id);
 const isPA220 = document.documentElement.dataset.firewallModel === 'PA-220';
+const uploaderModel = isPA220 ? 'PA-220' : 'PA-440';
 const consoleInput = $('console-input');
 const consoleOutput = $('console-output');
 const panosCommands = $('panosCommands');
@@ -191,7 +192,7 @@ vpnKey.oninput = () => showVPNKeyStatus();
 function showCachedProfile() {
   const profile = selectedProfile();
   if (!profile) return;
-  $('target-profile').textContent = `Doel ${profile.models.join(' / ')} met PAN-OS ${profile.train}`;
+  $('target-profile').textContent = `Doel ${displayedModel(profile)} met PAN-OS ${profile.train}`;
   $('panosTargetNote').textContent = profile.note ?? '';
   $('panosTargetNote').hidden = !profile.note;
   if (profile.commands?.length) {
@@ -948,6 +949,10 @@ $('stop').onclick = $('mgtStop').onclick = $('clearConfigStop').onclick = event 
   void closeConsole(owned, 'Consolebewerking gestopt. De consoleverbinding is verbroken.');
 };
 
+function displayedModel(profile) {
+  return profile.models.includes(uploaderModel) ? uploaderModel : profile.models.join(' / ');
+}
+
 async function applyCacheSource(data) {
   if (leaving || cachedSource) return;
   try {
@@ -966,7 +971,7 @@ async function applyCacheSource(data) {
     }
     if (isPA220) {
       profiles = profiles.filter(profile => profile.models.includes('PA-220')).map(profile => ({
-        ...profile, models:['PA-220'], label:`PAN-OS ${profile.train} · PA-220`,
+        ...profile, models:['PA-220'],
       }));
     }
     if (leaving) return;
@@ -976,7 +981,11 @@ async function applyCacheSource(data) {
     $('cache-label').textContent = label;
     showCacheVerification($('cache-verification'), data.verification, true);
     $('cacheSource').hidden = false;
-    targetVersion.replaceChildren(...profiles.map(profile => new Option(profile.label, profile.id)));
+    targetVersion.replaceChildren(...profiles.map(profile => {
+      const model = displayedModel(profile);
+      const label = model === uploaderModel ? `PAN-OS ${profile.train} · ${model}` : profile.label;
+      return new Option(label, profile.id);
+    }));
     targetVersion.value = isPA220 ? 'pan102'
       : profiles.find(profile => profile.id === 'pan101' && profile.commands?.length)?.id ?? 'native';
     showCachedProfile();
