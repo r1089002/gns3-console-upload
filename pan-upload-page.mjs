@@ -1,8 +1,9 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261212-pa220-post-commit';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261215-24fa-1';
+import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261216-pa-mgt-1';
+import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-pa-mgt-1';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261216-pa-mgt-1';
 import { panManagementReview, panSiteIssue } from './pan-24fa.mjs?v=20261215-24fa-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -96,6 +97,7 @@ class PANTranscript extends ConsoleTranscript {
     if (this.mode === 'upload' && !prompt && panPrompt(line)) return '';
     if (passwordPrompt.test(line)) return 'Password:';
     if (this.protectUploadOutput || this.mode === 'secret') return prompt || '';
+    if (isPrivatePANCommand(line) && !prompt) return '';
     if (partial && !prompt && !loginPrompt.test(line) && !PAN_PAGER_PROMPT.test(line)) return '';
     const promptEnd = line.search(/[>#]/);
     const echo = promptEnd > 0 && panPrompt(line.slice(0, promptEnd + 1))
@@ -124,6 +126,15 @@ let vpnKeyState = null;
 const mgtMode = () => !isPA220 && uploadMethod.value === 'mgt';
 const convertXml = () => rackPanel?.panosXML101 && xmlFormat.value === 'pan101';
 const selectedProfile = () => cachedSource?.profiles.find(profile => profile.id === targetVersion.value);
+const managedUSB = profile => profile?.id === 'pan101' || profile?.id === 'pan102';
+
+function managementBlock(profile) {
+  if (!managedUSB(profile)) return '';
+  if (cachedSource.verification !== 'verified') return 'Voor MGT en SNMPv3 is de actuele, geverifieerde Configcache nodig. Ververs de bron in GNS3.';
+  if (!rackPanel?.readPanSNMP) return 'Het privéprofiel voor SNMPv3 ontbreekt. Ververs GNS3 en open Upload config opnieuw vanuit het rack.';
+  return profile.managementIssue || '';
+}
+
 if (mgtAddress) $('mgtOpen').href = `https://${mgtAddress}/`;
 $('mgtLaptopAddress').textContent = `${MGT_LAPTOP_IP}/24`;
 
@@ -148,14 +159,17 @@ function clearReview() {
   $('configCount').textContent = 'Nog geen opdrachten klaargezet.';
 }
 
-function showPrepared({commands, vpnGateway}) {
-  const count = commands.length + (vpnGateway ? 1 : 0);
+function showPrepared(profile) {
+  const {commands, vpnGateway} = profile;
+  const automatic = managedUSB(profile) && !managementBlock(profile);
+  const count = commands.length + (vpnGateway ? 1 : 0) + (automatic ? 8 : 0);
   $('configCount').textContent = `${count} ${count === 1 ? 'opdracht' : 'opdrachten'} klaargezet.` +
-    (vpnGateway ? ' Inclusief één VPN-opdracht die bij verzending wordt ingevuld.' : '');
+    (vpnGateway ? ' Inclusief één VPN-opdracht die bij verzending wordt ingevuld.' : '') +
+    (automatic ? ' De acht opdrachten voor MGT en SNMPv3 worden pas bij verzending toegevoegd.' : '');
   $('configPreview').textContent = commands.join('\n');
   $('configPreview').hidden = false;
   $('previewDetails').hidden = false;
-  progress(0, commands.length);
+  progress(0, count);
 }
 
 function showVPNKeyStatus(message = '') {
@@ -171,7 +185,7 @@ function clearVPNKey() {
 
 async function prefillVPNKey() {
   const profile = selectedProfile();
-  if (!profile?.vpnGateway || mgtMode() || leaving || vpnKeyState) return;
+  if (!profile?.vpnGateway || managementBlock(profile) || mgtMode() || leaving || vpnKeyState) return;
   if (!rackPanel?.readVPNKey) {
     vpnKeyState = {manual:true};
     showVPNKeyStatus(rackPanel ? 'Ververs GNS3 en open Upload config opnieuw voor automatisch ophalen.' : '');
@@ -194,17 +208,27 @@ function showCachedProfile() {
   const profile = selectedProfile();
   if (!profile) return;
   $('target-profile').textContent = `Doel ${displayedModel(profile)} met PAN-OS ${profile.train}`;
-  $('panosTargetNote').textContent = profile.note ?? '';
-  $('panosTargetNote').hidden = !profile.note;
-  $('managementReview').hidden = !profile.commands?.length;
-  $('managementSteps').replaceChildren(...panManagementReview(profile.commands ?? [], target).map(step => {
+  const blocked = managementBlock(profile);
+  const automatic = managedUSB(profile) && profile.commands?.length && !blocked;
+  $('panosTargetNote').textContent = blocked || (automatic
+    ? `USB stelt MGT ${mgtAddress}/24 automatisch in. ${profile.note}`
+    : profile.note ?? '');
+  $('panosTargetNote').hidden = !$('panosTargetNote').textContent;
+  $('managementReview').hidden = !profile.commands?.length || Boolean(blocked);
+  const steps = automatic ? [
+    `Na activatie gebruikt ${target} het vaste adres ${mgtAddress}/24 op de beheerpoort. Controleer HTTPS via die poort.`,
+    'Beide modellen gebruiken dezelfde Zabbix-gebruiker. De uploader haalt het privéprofiel van deze vestiging op bij verzending (SHA-256 en AES). Voor een bestaande gebruiker vraagt hij eerst bevestiging.',
+    'Na een commit leest de uploader het adres en het SNMPv3-profiel terug. Controleer daarna in Zabbix of er nieuwe metingen binnenkomen.',
+  ] : panManagementReview(profile.commands ?? [], target);
+  $('managementSteps').replaceChildren(...steps.map(step => {
     const item = document.createElement('li');
     item.textContent = step;
     return item;
   }));
   if (profile.commands?.length) {
     showPrepared(profile);
-    status('Bekijk de klaargezette regels en meld je aan op de USB-console.', 'ready', 'Regels klaargezet');
+    if (blocked) status(blocked, 'error', 'Upload geblokkeerd');
+    else status('Bekijk de klaargezette regels en meld je aan op de USB-console.', 'ready', 'Regels klaargezet');
   } else {
     clearReview();
     progress(0, 0);
@@ -267,7 +291,7 @@ function render() {
   const upload = $('upload');
   const uploadLabel = blockCommit.checked ? 'Naar candidate uploaden' : 'Uploaden en activeren';
   if (upload.textContent !== uploadLabel) upload.textContent = uploadLabel;
-  upload.disabled = !targetKnown || !canCheck || !prepared || Boolean(waitingForVPNKey);
+  upload.disabled = showMgt || !targetKnown || !canCheck || !prepared || Boolean(waitingForVPNKey || managementBlock(selectedProfile()));
   $('stop').hidden = operation === null || clearingConfig;
   $('stop').textContent = operation?.label === 'Toestel controleren' ? 'Controle stoppen' : 'Upload stoppen';
   $('panosMethodLabel').hidden = isPA220 || !targetKnown;
@@ -507,6 +531,13 @@ $('console-connect').onclick = async event => {
 };
 
 function recordConsoleWrite(command, options) {
+  // A deliberate manual diff remains useful for reviewing an interrupted upload.
+  const manualDiff = !operation && /^(?:run +)?show +config +diff$/i.test(command.trim());
+  if (options?.sensitive || (!manualDiff && isPrivatePANCommand(command))) {
+    // A nonempty command would still be written by the transcript's echo callback.
+    transcript.prepareCommand('', {sensitive:true});
+    return;
+  }
   const record = transcript.prepareCommand(command, options);
   if (!record) return;
   return () => {
@@ -547,6 +578,8 @@ async function writeManual(value, input = '', password = false) {
 function submitManual() {
   if (consoleInput.disabled) return;
   const input = consoleInput.value;
+  if (!transcript.login && !enteringPassword && /^(?:run +)?show +config +diff$/i.test(input.trim()) &&
+      !window.confirm('Een handmatige vergelijking kan gevoelige configuratie tonen. Wil je de verschillen in de console bekijken?')) return;
   if (targetKnown && !transcript.login && !enteringPassword && /^set\s/i.test(input.trim())) {
     const issue = panSiteIssue([input.trim().replace(/\t/g, ' ')], target, {singleLine:true});
     if (issue) {
@@ -615,7 +648,8 @@ async function runConsole(label, action) {
   try {
     const exchange = (command, options) => owned.exchange(command, {
       ...options,
-      onWritten: recordConsoleWrite(command, {sensitive:/^(?:run )?show config candidate$|^show config running(?:$| xpath )/.test(command)}),
+      onWritten: recordConsoleWrite(command, {sensitive:Boolean(options?.sensitive) ||
+        /^(?:run )?(?:validate|commit|show jobs)(?: |$)/i.test(command)}),
     });
     await action(exchange, controller.signal, prompt);
   } finally {
@@ -881,11 +915,33 @@ $('upload').onclick = event => {
       }
       checkedDevice = expectedDevice;
       const actualModel = expectedDevice.model.toUpperCase();
+      if (managedUSB(profile) && actualModel !== uploaderModel) {
+        throw Object.assign(Error(`De console meldt ${expectedDevice.model}. Kies de bijbehorende uploader in het rack.`), {code:'PAN_MODEL'});
+      }
       if (!profile.models.includes(actualModel)) {
         throw Object.assign(Error(`Dit profiel is voor ${profile.models.join(' of ')}. De console meldt ${expectedDevice.model}.`),
           {code:'PAN_MODEL'});
       }
+      let management;
+      if (managedUSB(profile)) {
+        if (panosTrain(expectedDevice.version) !== profile.train) {
+          throw Object.assign(Error(`Kies PAN-OS ${panosTrain(expectedDevice.version)} voor deze firewall.`), {code:'PAN_VERSION'});
+        }
+        status('Privéprofiel voor SNMPv3 ophalen en controleren…', 'uploading', 'Profiel controleren');
+        const capturedAt = cachedSource.capturedAt;
+        const data = await rackPanel.readPanSNMP(capturedAt).catch(() => null);
+        if (leaving) return;
+        if (signal.aborted || consoleState !== 'open') {
+          status('Verbinding onderbroken tijdens de profielcontrole. Geen configuratie verzonden.', 'stopped', 'Upload gestopt');
+          return;
+        }
+        ({commands, management} = prepareManagedUpload(commands, target, capturedAt, data));
+        progress(0, commands.length);
+      }
       const result = await stagePAN(commands, exchange, {
+        management,
+        confirmExistingSNMP:() => !signal.aborted && !leaving && window.confirm(
+          `De Zabbix-gebruiker bestaat al op deze firewall. De huidige sleutels zijn niet leesbaar. Wil je de sleutels van ${target} opnieuw instellen? Annuleren stopt de upload vóór de eerste wijziging.`),
         expectedDevice, identityPrompt, requiredTrain:profile.train, requiredModel:actualModel, signal,
         fullProfile:profile.id !== 'native',
         commitAfterStage, canCommit:() => !blockCommit.checked,
@@ -936,20 +992,27 @@ $('upload').onclick = event => {
           }
           checkedDevice = active;
           verified = ` Hostnaam ${active.hostname} bevestigd.`;
+          if (management) {
+            if (result.managementVerified !== true) {
+              status(`${completion} De actieve MGT- en SNMPv3-instellingen zijn niet bevestigd.`, 'error', 'Nacontrole mislukt');
+              return;
+            }
+            verified += ` MGT ${management.address}/24 en SNMPv3-profiel teruggelezen. Controleer de metingen in Zabbix.`;
+          }
         }
         status(`${result.count} van ${commands.length} opdrachten bevestigd. ${completion}${verified}`, 'done', 'Configuratie actief');
       } else {
         const completion = result.validated === true ? 'De firewall heeft de candidate gevalideerd.'
           : result.validated === false ? 'De candidate komt overeen met de actieve config.'
           : 'Bekijk en valideer de wijzigingen.';
-        status(`${result.count} van ${commands.length} opdrachten in de candidate bevestigd. ${completion}`, 'done',
+        status(`${result.count} van ${commands.length} opdrachten in de candidate bevestigd. ${completion} Er is geen commit uitgevoerd.`, 'done',
           result.validated ? 'Candidate gevalideerd' : 'Candidate bijgewerkt');
       }
       progress(result.count, commands.length, true);
     } catch (error) {
       if (leaving) return;
       const message = signal.aborted ? 'Upload gestopt.' : operationError(error);
-      const guidance = ['PAN_VERSION', 'PAN_MODEL'].includes(error?.code) ? '' :
+      const guidance = ['PAN_VERSION', 'PAN_MODEL', 'PAN_PROFILE', 'PAN_MANAGEMENT', 'PAN_MANAGEMENT_VERIFY'].includes(error?.code) ? '' :
         committing ? ' Controleer de commitstatus in de console voordat je opnieuw begint.' :
           ' Controleer de kandidaat voordat je opnieuw begint.';
       status(`${message} ${confirmed} van ${commands.length} opdrachten bevestigd.${guidance}`,
@@ -983,6 +1046,10 @@ async function applyCacheSource(data) {
       throw Error('Ongeldige bronmetadata');
     }
     const commands = preparePAN(data.config);
+    if (privatePANSource(commands)) {
+      status('Privégegevens in de SET-bron. Gebruik de afgeschermde Configcache.', 'error', 'Bron geweigerd');
+      return;
+    }
     const issue = panSiteIssue(commands, target);
     if (issue) {
       status(issue, 'error', 'Bron geweigerd');
@@ -1001,7 +1068,10 @@ async function applyCacheSource(data) {
     if (leaving) return;
     const label = `Configcache van ${cacheDate.format(captured)} · PAN-OS ${data.panosVersion}` +
       (data.skipped ? ` · ${data.skipped} onderdelen overgeslagen` : '');
-    cachedSource = {profiles, capturedAt:data.capturedAt};
+    for (const profile of profiles) {
+      if (managedUSB(profile) && profile.commands) profile.managementIssue = managedSourceIssue(profile.commands, target);
+    }
+    cachedSource = {profiles, capturedAt:data.capturedAt, verification:data.verification};
     $('cache-label').textContent = label;
     showCacheVerification($('cache-verification'), data.verification, true);
     $('cacheSource').hidden = false;

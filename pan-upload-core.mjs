@@ -1,3 +1,6 @@
+import {mgtAddressFor} from './pan-xml-mgt.mjs?v=20261204-panos-mgt-address';
+import {managedSourceIssue} from './pan-management.mjs?v=20261216-pa-mgt-1';
+
 export const PAN_INPUT_MAX_BYTES = 2 * 1024 * 1024;
 export const PAN_PAGER_PROMPT = /^\u0007*(?:--More--|\(END\)|lines \d+-\d+)[ \t]*$/i;
 
@@ -316,6 +319,13 @@ export function isPANCommitCommand(input) {
   const [verb, argument] = input.replaceAll('?', '').trim().toLowerCase().split(/[\s;|]+/, 2);
   const command = verb && 'run'.startsWith(verb) ? argument : verb;
   return Boolean(command) && ('commit'.startsWith(command) || command === 'commit-all');
+}
+
+// Protect both the command echo and its reply. A config diff can contain keys
+// even when the command itself contains no sensitive argument.
+export function isPrivatePANCommand(command) {
+  return /^\s*(?:run\s+)?show\s+(?:config|deviceconfig|mgt-config)(?:\s|$)/i.test(command) ||
+    /\b(?:users?|snmp-setting|authpwd|privpwd|pre-shared-key|private-key|password|passphrase|phash|secret|community)\b/i.test(command);
 }
 
 async function readPANAtPrompt(exchange, command, prompt, signal, step, {timeoutMs, scripting = false} = {}) {
@@ -731,14 +741,175 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, canCommit =
   }, {followCommit:true});
 }
 
+const managementMask = '255.255.255.0';
+const managementError = () => panError('PAN_MANAGEMENT', 'De actieve MGT- en SNMPv3-instellingen zijn niet eenduidig. Controleer ze op het toestel.');
+
+// The eight local commands must describe exactly the management plan checked
+// below. Never let a second MGT or user definition in the source bypass it.
+function checkedManagementPlan(queue, {address, username, view, authProto, privProto}) {
+  const system = 'set deviceconfig system ';
+  const snmp = system + 'snmp-setting access-setting version v3 ';
+  const user = snmp + 'users ' + username + ' ';
+  const expected = [
+    system + 'type static', system + 'ip-address ' + address, system + 'netmask ' + managementMask,
+    user + 'view ' + view, user + 'authproto ' + authProto, user + 'privproto ' + privProto,
+  ];
+  const source = queue.slice(0, -8);
+  const site = ['FW-BRU', 'FW-NY'].find(name => mgtAddressFor(name) === address);
+  const privateField = (line, field) => {
+    const prefix = user + field + ' ';
+    return line?.startsWith(prefix) && /^"(?:[^"\\]|\\.)+"$/.test(line.slice(prefix.length));
+  };
+  if (!site || managedSourceIssue(source, site) ||
+      ![username, view].every(value => typeof value === 'string' && /^[\w.-]+$/.test(value)) ||
+      authProto !== 'SHA-256' || privProto !== 'AES' ||
+      expected.some((line, index) => line !== queue.at(index - 8)) ||
+      !privateField(queue.at(-2), 'authpwd') || !privateField(queue.at(-1), 'privpwd') ||
+      !source.some(line => line.startsWith(snmp + 'views ' + view + ' view '))) {
+    throw panError('PAN_INPUT', 'De USB-opdrachten komen niet overeen met het gekozen MGT- en SNMPv3-profiel.');
+  }
+  return {address, username, view, authProto, privProto};
+}
+
+function oneChild(parent, name) {
+  const children = [...parent?.children ?? []].filter(node => node.localName === name);
+  if (children.length > 1) throw managementError();
+  return children[0];
+}
+
+function fieldValue(parent, name) {
+  const field = oneChild(parent, name);
+  if (field?.children.length) throw managementError();
+  return field?.textContent.trim();
+}
+
+async function readManagementSystem(exchange, prompt, signal) {
+  const {body} = await withPANXmlOutput(exchange, prompt, signal, () =>
+    readPANOperational(exchange, 'show config running xpath devices/entry/deviceconfig/system', prompt, signal,
+      'de controle van MGT en SNMPv3', 60000), {timeoutMs:60000});
+  const xml = body.join('\n');
+  if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml) || typeof DOMParser !== 'function') throw managementError();
+  const document = new DOMParser().parseFromString(xml, 'application/xml');
+  const root = document.documentElement;
+  if (document.querySelector('parsererror')) throw managementError();
+  if (root?.localName === 'system') return root;
+  const result = oneChild(root, 'result');
+  const system = oneChild(result, 'system');
+  if (root?.localName !== 'response' || root.getAttribute('status') !== 'success' ||
+      result?.children.length !== 1 || !system) throw managementError();
+  return system;
+}
+
+async function checkManagementInterface(exchange, prompt, signal, address) {
+  const {body} = await readPANOperational(exchange, 'show interface management', prompt, signal,
+    'de controle van de actieve beheerpoort', 60000);
+  for (const [pattern, expected] of [[/^Ip address:\s*(.*)$/i, address], [/^Netmask:\s*(.*)$/i, managementMask]]) {
+    const matches = body.map(line => pattern.exec(line)).filter(Boolean);
+    if (matches.length !== 1 || matches[0][1].trim() !== expected) throw managementError();
+  }
+}
+
+function standardDHCP(mode) {
+  if (mode.localName !== 'dhcp-client') return false;
+  if (!mode.children.length) return !mode.textContent.trim();
+  // The lab's DHCP template spells out all four options. Do not silently
+  // discard a custom client ID, a DHCP-provided hostname or unknown options.
+  const options = {'send-hostname':'yes', 'send-client-id':'no', 'accept-dhcp-hostname':'no', 'accept-dhcp-domain':'no'};
+  return mode.children.length === Object.keys(options).length &&
+    Object.entries(options).every(([name, value]) => fieldValue(mode, name) === value);
+}
+
+function checkManagementAddress(system, target, afterCommit) {
+  const type = oneChild(system, 'type');
+  const mode = type?.children[0];
+  const address = fieldValue(system, 'ip-address');
+  const mask = fieldValue(system, 'netmask');
+  const gateway = fieldValue(system, 'default-gateway');
+  const factoryAddress = mgtAddressFor('FW-NY');
+  // Only an uncustomised DHCP client may be switched to static automatically.
+  if (!afterCommit && type?.children.length === 1 && standardDHCP(mode) && !address && !mask && !gateway) return;
+  if ((type && (type.children.length !== 1 || mode.localName !== 'static')) ||
+      (address !== target && (afterCommit || address !== factoryAddress)) ||
+      mask !== managementMask || gateway === target) {
+    throw panError('PAN_MANAGEMENT', 'Het bestaande MGT-adres, masker of de adresmodus wijkt af. Controleer de beheerpoort vóór de upload.');
+  }
+  return address;
+}
+
+function snmpState(system, plan, afterCommit) {
+  const access = oneChild(oneChild(system, 'snmp-setting'), 'access-setting');
+  const version = oneChild(access, 'version');
+  const v3 = oneChild(version, 'v3');
+  if (version?.children.length && (version.children.length !== 1 || !v3)) {
+    throw panError('PAN_MANAGEMENT', 'Er is al een andere SNMP-versie ingesteld. Controleer de bestaande toegang op de firewall.');
+  }
+  const users = new Map();
+  for (const entry of oneChild(v3, 'users')?.children ?? []) {
+    const name = entry.getAttribute('name');
+    const view = fieldValue(entry, 'view');
+    if (entry.localName !== 'entry' || !name || !view || users.has(name)) throw managementError();
+    if (name !== plan.username && (name.toLowerCase() === plan.username.toLowerCase() || view === plan.view)) {
+      throw panError('PAN_MANAGEMENT', 'Een andere SNMPv3-gebruiker deelt de gekozen naam of view. Controleer eerst de bestaande toegang.');
+    }
+    users.set(name, entry);
+  }
+  const existing = users.get(plan.username);
+  users.delete(plan.username);
+  if (existing && (fieldValue(existing, 'view') !== plan.view || fieldValue(existing, 'authproto') !== plan.authProto ||
+      fieldValue(existing, 'privproto') !== plan.privProto)) {
+    throw panError('PAN_MANAGEMENT', 'De bestaande SNMPv3-gebruiker heeft een andere view of beveiligingsinstelling. Controleer het profiel.');
+  }
+  if (afterCommit) {
+    const views = [...oneChild(v3, 'views')?.children ?? []];
+    if (views.filter(entry => entry.localName === 'entry' && entry.getAttribute('name') === plan.view).length !== 1 ||
+        !fieldValue(existing, 'authpwd') || !fieldValue(existing, 'privpwd')) throw managementError();
+  }
+  return {otherUsers:users, existing:Boolean(existing)};
+}
+
+async function preflightManagement(exchange, prompt, signal, plan, confirmExistingSNMP) {
+  const system = await readManagementSystem(exchange, prompt, signal);
+  const address = checkManagementAddress(system, plan.address, false);
+  if (!oneChild(system, 'type')) await checkManagementInterface(exchange, prompt, signal, address);
+  const {otherUsers, existing} = snmpState(system, plan, false);
+  if (existing && await confirmExistingSNMP() !== true) {
+    throw panError('PAN_MANAGEMENT', 'De SNMPv3-gebruiker bestaat al. De sleutels zijn niet vervangen.');
+  }
+  return otherUsers;
+}
+
+async function verifyManagement(exchange, result, signal, plan, previousUsers) {
+  try {
+    const prompt = panPrompt(result.operationalPrompt);
+    if (prompt?.mode !== 'operational') throw managementError();
+    // Paging can be reset by a PA-220 commit. Restore it before reading XML.
+    const pager = await readCommand(exchange, 'set cli pager off', signal, 'de paginering vóór de beheercontrole', 60000);
+    if (pager.prompt?.text !== prompt.text) throw managementError();
+    const system = await readManagementSystem(exchange, prompt, signal);
+    checkManagementAddress(system, plan.address, true);
+    const {otherUsers} = snmpState(system, plan, true);
+    if (otherUsers.size !== previousUsers.size) throw managementError();
+    for (const [name, entry] of previousUsers) {
+      if (!entry.isEqualNode(otherUsers.get(name))) throw managementError();
+    }
+    await checkManagementInterface(exchange, prompt, signal, plan.address);
+  } catch {
+    checkAbort(signal);
+    const status = result.jobId ? 'Commitjob ' + result.jobId + ' is geslaagd.' : 'PAN-OS meldde geen wijzigingen.';
+    throw panError('PAN_MANAGEMENT_VERIFY', status + ' De actieve beheerpoort en SNMPv3 zijn niet volledig bevestigd. Controleer het toestel vóór een nieuwe upload.');
+  }
+}
+
 export async function stagePAN(commands, exchange, {
   identityPrompt, expectedDevice, requiredTrain, requiredModel, signal, onProgress = () => {},
   fullProfile = false, validateAfterStage = false, onReplace = () => {}, onValidation = () => {},
   commitAfterStage = false, canCommit = () => false, onCommit = () => {},
+  management, confirmExistingSNMP = () => false,
 } = {}) {
   if (!Array.isArray(commands) || !commands.length) throw panError('PAN_INPUT', 'Voeg minstens één PAN-OS-set-opdracht toe.');
   const queue = Array.from(commands, (command, index) => checkedCommand(command, index + 1));
   checkInputSize(queue.join('\n'));
+  const plan = management ? checkedManagementPlan(queue, management) : null;
   const expected = {...expectedDevice};
   if (!validIdentity(expected)) throw panError('PAN_IDENTITY', 'Controleer eerst de aangesloten Palo Alto-firewall.');
 
@@ -754,14 +925,22 @@ export async function stagePAN(commands, exchange, {
     throw panError('PAN_MODEL', `Het Configcache-profiel vereist een ${requiredModel}. De aangesloten firewall is een ${device.model}.`);
   }
 
-  if (!fullProfile && (await readCandidateDiff(exchange, prompt, signal)).length) {
+  if (plan && (!['PA-220', 'PA-440'].includes(device.model.toUpperCase()) || !['10.1', '10.2'].includes(panosTrain(device.version)))) {
+    throw panError('PAN_MANAGEMENT', 'Dit beheerprofiel vereist een PA-220 of PA-440 met PAN-OS 10.1 of 10.2.');
+  }
+  if ((!fullProfile || plan) && (await readCandidateDiff(exchange, prompt, signal)).length) {
     throw panError('PAN_CANDIDATE', 'Er staan al wijzigingen in de candidate. Bekijk ze in de console.');
   }
+  const previousUsers = plan && await preflightManagement(exchange, prompt, signal, plan, confirmExistingSNMP);
   const cleanup = fullProfile ? await planPANReplacement(queue, exchange, prompt, signal) : [];
-  const scripting = fullProfile || validateAfterStage || commitAfterStage;
+  const scripting = fullProfile || validateAfterStage || commitAfterStage || Boolean(plan);
   const configurationPrompt = `${prompt.text.slice(0, -1)}#`;
   const apply = async send => {
     const configuration = await enterPANConfiguration(send, prompt, signal, scripting);
+    // A confirmation dialog can leave time for a second admin to edit the candidate.
+    if (plan && (await readCandidateDiff(send, configuration, signal, true)).length) {
+      throw panError('PAN_CANDIDATE', 'De kandidaat is intussen gewijzigd. Controleer die wijzigingen eerst op de firewall.');
+    }
     if (fullProfile) {
       onReplace();
       await replaceCandidateFromRunning(send, configuration, signal, cleanup);
@@ -789,5 +968,11 @@ export async function stagePAN(commands, exchange, {
       {scripting:true, commandTimeoutMs:isPA220 ? 540000 : undefined});
     return {count:queue.length, validated, jobId};
   };
-  return scripting ? withPANScripting(exchange, prompt, signal, apply, {followCommit:commitAfterStage}) : apply(exchange);
+  if (!scripting) return apply(exchange);
+  const result = await withPANScripting(exchange, prompt, signal, apply, {followCommit:commitAfterStage});
+  if (plan && commitAfterStage) {
+    await verifyManagement(exchange, result, signal, plan, previousUsers);
+    return {...result, managementVerified:true};
+  }
+  return result;
 }

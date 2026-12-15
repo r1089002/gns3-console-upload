@@ -1,6 +1,7 @@
 import { SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
+import { boundPanSNMP } from './pan-management.mjs?v=20261216-pa-mgt-1';
 import { boundSNMPCredentials, createSNMPEnvelope } from './upload-private-snmp.mjs?v=20261130-snmp-1';
 
 const $ = id => document.getElementById(id);
@@ -23,6 +24,7 @@ const errors = {
 };
 
 let origin, ticket, current, assetTimer, requestTimer, usb, closing = false;
+let privatePanSNMP = false;
 let privateSNMP = false, privateIKE = false, panosXML = false, panosXML101 = false;
 const devices = new Map();
 const buttons = new Map();
@@ -206,7 +208,7 @@ function select(entry, allowPrevious = false) {
   const panosPage = firewallUploader.value === 'pa220' ? './pa220-upload.html' : './palo-upload.html';
   const url = new URL(entry.kind === 'panos' ? panosPage : './upload.html', location.href);
   url.searchParams.set('rack', '1');
-  url.searchParams.set('v', '20261215-24fa-2');
+  url.searchParams.set('v', entry.kind === 'panos' ? '20261216-pa-mgt-1' : '20261215-24fa-2');
   if (token.test(launch)) url.searchParams.set('launch', launch);
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');
@@ -237,6 +239,9 @@ window.attachRackUploadPanel = (frameWindow, handlers) => {
     name:selection.entry.name,
     readSNMPCredentials:privateSNMP && selection.entry.kind === 'cisco'
       ? async hostname => boundSNMPCredentials(await readPrivateProfile(selection, 'snmp'), selection.entry, hostname) : undefined,
+    readPanSNMP:privatePanSNMP && selection.entry.kind === 'panos'
+      ? async capturedAt => boundPanSNMP(await readPrivateProfile(selection, 'pan-snmp', {capturedAt}), selection.entry, capturedAt)
+      : undefined,
     readVPNKey:privateIKE && selection.entry.kind === 'panos'
       ? (gateway, capturedAt) => readVPNKey(selection, gateway, capturedAt) : undefined,
     downloadPanosXML:panosXML && selection.entry.kind === 'panos'
@@ -297,6 +302,7 @@ window.addEventListener('message', event => {
     origin = event.origin;
     ticket = data.ticket;
     privateSNMP = data.privateSNMP === true;
+    privatePanSNMP = data.privatePanSNMP === true;
     privateIKE = data.privateIKE === true;
     panosXML = data.panosXML === true;
     panosXML101 = panosXML && data.panosXML101 === true;
@@ -306,8 +312,8 @@ window.addEventListener('message', event => {
       current?.request === data.request && current.entry.id === data.device) {
     finishSelection(current, data);
   } else if (ticket && event.origin === origin && data.ticket === ticket &&
-      (data.type === 'rack-upload-snmp' || data.type === 'rack-upload-ike') && current?.entry.id === data.device) {
-    const kind = data.type === 'rack-upload-ike' ? 'ike' : 'snmp';
+      ['rack-upload-snmp', 'rack-upload-ike', 'rack-upload-pan-snmp'].includes(data.type) && current?.entry.id === data.device) {
+    const kind = data.type.slice('rack-upload-'.length);
     if (current.profileRequests.get(kind)?.id === data.request) finishProfile(current, kind, data.sealed);
   } else if (ticket && event.origin === origin && data.type === 'rack-upload-xml-result' && data.ticket === ticket &&
       current?.xmlRequest?.id === data.request && current.entry.id === data.device) {

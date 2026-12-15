@@ -1,4 +1,4 @@
-import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261212-pa220-post-commit';
+import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261216-pa-mgt-1';
 import {hostnameSetting, panSiteIssue} from './pan-24fa.mjs?v=20261215-24fa-1';
 
 export const PA440_101_TRAIN = '10.1';
@@ -13,11 +13,13 @@ const vmMacSetting = /^set deviceconfig setting auto-mac-detect (?:yes|no)$/;
 const explicitTunnelMode = /^set network tunnel ipsec [\w.-]+ ipsec-mode tunnel$/;
 const ipsecMode = /^set network tunnel ipsec \S+ ipsec-mode /;
 
-function snmpNote(commands) {
+function snmpNote(commands, managed = false) {
   const v3 = /^set +deviceconfig +system +snmp-setting +access-setting +version +v3 +(views|users) +/;
   const paths = new Set(commands.map(line => v3.exec(line)?.[1]));
   return paths.has('views') && !paths.has('users')
-    ? ' USB stuurt de SNMPv3-view mee. De Zabbix-gebruiker en sleutels moeten al aanwezig zijn of apart worden ingesteld.'
+    ? managed
+      ? ' USB voegt de SNMPv3-gebruiker voor Zabbix bij verzending toe via het privéprofiel van de vestiging.'
+      : ' USB stuurt de SNMPv3-view mee. De Zabbix-gebruiker en sleutels moeten al aanwezig zijn of apart worden ingesteld.'
     : '';
 }
 const emptySharedHeader = /^set shared (?:application|application-group|service|service-group)$/;
@@ -160,7 +162,7 @@ export async function preparePANUploadProfiles(commands, deviceName, sourceTrain
       models:[...schoolModels],
       commands:translated?.slice() ?? null,
       vpnGateway,
-      note:translated ? 'Controleer de poort- en zonetoewijzing van deze Configcache-kopie.' + snmpNote(translated)
+      note:translated ? 'Controleer de poort- en zonetoewijzing van deze Configcache-kopie.' + snmpNote(translated, true)
         : `Deze Configcache-kopie kan niet worden vertaald naar PAN-OS ${targetTrain}.`,
     })),
     {
