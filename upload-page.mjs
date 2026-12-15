@@ -2,9 +2,9 @@ import {SERIAL_WRITES_ENABLED,SOURCE_ORIGINS} from './upload-settings.mjs?v=2026
 import {describeSNMP,iosIPv4CefRunning,iosReplyPrompt,prepareRunning,receiver,sendIOS,validSNMPCredential} from './upload-core.mjs?v=20261208-switch-admin-1';
 import {SerialSession,serialErrorMessage} from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import {ConsoleTranscript,iosCompletion,iosCompletionOutput,iosHelpPage,iosOutputPage} from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import {hasNamedNtpAcl,identifyCatalyst2960,isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261208-switch-admin-1';
-import {prepareC8200L} from './ios-c8200l.mjs?v=20261126-2';
-import {isCatalyst3750X48P,isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261208-switch-admin-1';
+import {hasNamedNtpAcl,identifyCatalyst2960,isCatalyst2960AccessSwitch,prepareCatalyst2960} from './ios-catalyst2960.mjs?v=20261215-24fa-1';
+import {prepareC8200L} from './ios-c8200l.mjs?v=20261215-24fa-1';
+import {isCatalyst3750X48P,isRack4CoreName,prepareRack4Core} from './ios-rack4-core.mjs?v=20261215-24fa-1';
 import {attachRackPanel} from './rack-panel.mjs?v=20261130-core-upload-1';
 import {celebrateUpload} from './upload-confetti.mjs?v=20261128-1';
 import {showCacheVerification} from './cache-verification.mjs?v=20261128-audit-1';
@@ -157,7 +157,7 @@ function selectedUpload({excludeIpCef=false,catalyst3750X48P=false,catalyst2960,
  if(rack4Filter.checked){
   const member=Number(rack4Member.value||NaN);
   const {config, negotiationChanges, omittedEmptySections, omittedNoIPv6Cef, parkingRanges, interfaceAdmin} =
-    prepareRack4Core(source.rawConfig,source.name,member,{catalyst3750X48P});
+    prepareRack4Core(source.rawConfig,source.name,member,{catalyst3750X48P,legacyPo1Label:false});
   const plan=prepareRunning(config,{excludeVirtualSNMPEngineId,excludeVersionHeader:true,excludeIpCef});
   return {...plan,rack4Member:member,negotiationChanges,omittedEmptySections,omittedNoIPv6Cef,parkingRanges,interfaceAdmin};
  }
@@ -279,7 +279,7 @@ function renderUploadConfig(options){
  const estimated=plan!==uploadPlan;
  if(rack4Filter.checked){
   const prefix=`Gi${rack4Member.value}/0/`;
-  rack4Note.textContent=`Port-channel1 gebruikt ${prefix}47 en ${prefix}48. ${prefix}25 t/m ${prefix}46 staan uit op VLAN 999.`;
+  rack4Note.textContent=`Port-channel1 gebruikt ${prefix}47 en ${prefix}48. ${prefix}25 t/m ${prefix}46 staan uit op VLAN 999. Controleer het stacklid van de andere core op die switch.`;
  }
  if(plan.c8200lChanges){
   routerNote.textContent+=' Actieve bronpoorten krijgen no shutdown. Controleer de verzendlijst voor de upload.';

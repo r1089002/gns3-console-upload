@@ -1,4 +1,5 @@
 import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261212-pa220-post-commit';
+import {hostnameSetting, panSiteIssue} from './pan-24fa.mjs?v=20261215-24fa-1';
 
 export const PA440_101_TRAIN = '10.1';
 
@@ -11,15 +12,6 @@ const schoolModels = ['PA-440', 'PA-220'];
 const vmMacSetting = /^set deviceconfig setting auto-mac-detect (?:yes|no)$/;
 const explicitTunnelMode = /^set network tunnel ipsec [\w.-]+ ipsec-mode tunnel$/;
 const ipsecMode = /^set network tunnel ipsec \S+ ipsec-mode /;
-const hostnameSetting = /^set +deviceconfig +system +(?:hostname|host-name)(?: +|$)/i;
-
-function matchesProject(commands, device) {
-  const settings = commands.filter(command => hostnameSetting.test(command));
-  if (!settings.length) return true; // The USB export normally omits management fields.
-  if (settings.length !== 1) return false;
-  const value = settings[0].replace(hostnameSetting, '').replace(/^(["'])([^"']+)\1$/, '$2');
-  return value.replace('_', '-').toUpperCase() === device;
-}
 
 function snmpNote(commands) {
   const v3 = /^set +deviceconfig +system +snmp-setting +access-setting +version +v3 +(views|users) +/;
@@ -43,7 +35,7 @@ function filterPAN10Defaults(commands) {
 }
 
 export async function preparePa440101(commands, device) {
-  return projectFirewalls.has(device) ? translateSchoolCommands(validatedCommands(commands), device) : null;
+  return translateSchoolCommands(validatedCommands(commands, device), device);
 }
 
 function combineIkeIdentities(commands) {
@@ -106,12 +98,12 @@ function orderSchoolCommands(commands) {
   return combineIkeIdentities(ordered);
 }
 
-function validatedCommands(commands) {
-  if (!Array.isArray(commands) || !commands.every(command => typeof command === 'string')) return null;
+function validatedCommands(commands, device) {
+  if (!projectFirewalls.has(device) || !Array.isArray(commands) || !commands.every(command => typeof command === 'string')) return null;
   try {
     const prepared = preparePAN(commands.join('\n'));
     if (prepared.length === commands.length && prepared.every((command, index) => command === commands[index])) {
-      return prepared;
+      return panSiteIssue(prepared, device, {fragment:true}) ? null : prepared;
     }
   } catch {
     // Invalid input never becomes a selectable profile.
@@ -120,7 +112,7 @@ function validatedCommands(commands) {
 }
 
 function translateSchoolCommands(source, device) {
-  if (!source || !matchesProject(source, device) ||
+  if (!source ||
       source.some(command => ipsecMode.test(command) && !explicitTunnelMode.test(command))) return null;
   const settings = filterPAN10Defaults(source).filter(command => !hostnameSetting.test(command));
   return orderSchoolCommands(['set deviceconfig system hostname ' + device, ...settings]);
@@ -155,8 +147,7 @@ export function preparePANProfileCommands({commands, vpnGateway}, key) {
 
 export async function preparePANUploadProfiles(commands, deviceName, sourceTrain) {
   const train = panosTrain(sourceTrain);
-  const input = train && projectFirewalls.has(deviceName) ? validatedCommands(commands) : null;
-  const source = input && matchesProject(input, deviceName) ? input : null;
+  const source = train ? validatedCommands(commands, deviceName) : null;
   // Both school trains use legacy routing and the implicit IPsec tunnel mode.
   const translated = train === '11.2' ? translateSchoolCommands(source, deviceName) : null;
   const vpnGateway = missingVpnGateway(translated);

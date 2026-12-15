@@ -2,7 +2,8 @@ import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=2
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
 import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANManagement, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261212-pa220-post-commit';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261212-pa220-post-commit';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261215-24fa-1';
+import { panManagementReview, panSiteIssue } from './pan-24fa.mjs?v=20261215-24fa-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
 import { showCacheVerification } from './cache-verification.mjs?v=20261128-audit-1';
@@ -195,6 +196,12 @@ function showCachedProfile() {
   $('target-profile').textContent = `Doel ${displayedModel(profile)} met PAN-OS ${profile.train}`;
   $('panosTargetNote').textContent = profile.note ?? '';
   $('panosTargetNote').hidden = !profile.note;
+  $('managementReview').hidden = !profile.commands?.length;
+  $('managementSteps').replaceChildren(...panManagementReview(profile.commands ?? [], target).map(step => {
+    const item = document.createElement('li');
+    item.textContent = step;
+    return item;
+  }));
   if (profile.commands?.length) {
     showPrepared(profile);
     status('Bekijk de klaargezette regels en meld je aan op de USB-console.', 'ready', 'Regels klaargezet');
@@ -540,6 +547,13 @@ async function writeManual(value, input = '', password = false) {
 function submitManual() {
   if (consoleInput.disabled) return;
   const input = consoleInput.value;
+  if (targetKnown && !transcript.login && !enteringPassword && /^set\s/i.test(input.trim())) {
+    const issue = panSiteIssue([input.trim().replace(/\t/g, ' ')], target, {singleLine:true});
+    if (issue) {
+      consoleMessage('SET-regel geblokkeerd. ' + issue);
+      return;
+    }
+  }
   if (blockCommit.checked && !transcript.login && !enteringPassword) {
     if (isPANCommitCommand(input)) {
       consoleInput.value = '';
@@ -837,6 +851,11 @@ $('upload').onclick = event => {
   const profile = selectedProfile();
   const commitAfterStage = !blockCommit.checked;
   if (!profile?.commands?.length) return;
+  const issue = panSiteIssue(profile.commands, target);
+  if (issue) {
+    status(issue, 'error', 'Bron geweigerd');
+    return;
+  }
   let commands;
   try {
     commands = preparePANProfileCommands(profile, vpnKeyState?.key ?? vpnKey.value);
@@ -964,6 +983,11 @@ async function applyCacheSource(data) {
       throw Error('Ongeldige bronmetadata');
     }
     const commands = preparePAN(data.config);
+    const issue = panSiteIssue(commands, target);
+    if (issue) {
+      status(issue, 'error', 'Bron geweigerd');
+      return;
+    }
     let profiles = await preparePANUploadProfiles(commands, target, train);
     if (!profiles.some(profile => profile.commands?.length)) {
       status('Geen geldige verzendlijst. Controleer of de hostnaam en de geselecteerde firewall overeenkomen.', 'error', 'Bron geweigerd');
@@ -1066,6 +1090,7 @@ window.addEventListener('pageshow', event => {
 
 if (targetKnown) {
   $('targetDevice').textContent = target;
+  $('reviewAddress').textContent = `${mgtAddress}/24`;
   rackPanel = attachRackPanel({
     isBusy:() => operation !== null || downloadingXml || writingManually || ['choosing', 'opening', 'closing', 'blocked'].includes(consoleState),
     receive({snapshot, error}) {

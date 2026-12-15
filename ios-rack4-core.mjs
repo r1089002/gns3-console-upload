@@ -1,5 +1,6 @@
 import {compactParkingRanges} from './ios-parking-ranges.mjs?v=20261130-1';
 import {makeSwitchAdminExplicit} from './ios-switch-admin.mjs?v=20261208-1';
+import {physicalPeerDescription} from './ios-24fa-peers.mjs?v=20261215-24fa-1';
 
 const CORES = new Set(['SW-BRU-CORE1', 'SW-BRU-CORE2']);
 const SOURCE_PORT = /^(?:GigabitEthernet|Gi)0\/0\/(\d+)$/i;
@@ -77,7 +78,7 @@ function hasModeSettings(lines, headerIndex) {
   return false;
 }
 
-export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P = false} = {}) {
+export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P = false, legacyPo1Label = true} = {}) {
   if (!Number.isInteger(member) || member < 0 || member > 4) {
     throw Error('Kies een eerste poortcijfer van 0 tot en met 4.');
   }
@@ -106,9 +107,13 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
       return line;
     }
     if (/^\s*description\b/i.test(line)) {
-      // Peer descriptions use the established Rack 4 labels, independently of the local member.
-      return line.replace(/(SW-BRU-CORE[12][_\s-]+)(?:Gi|GigabitEthernet)0\/0\/(47-48|47|48)(?![\d/])/gi,
-        (_, peer, ports) => peer + 'Gi1/0/' + ports);
+      if (!current) return line;
+      // Retain the old stand-alone Rack 4 convention only for its Po1_ labels.
+      // The upload page always uses physical labels, including in its preview.
+      if (legacyPo1Label && PO1_MEMBERS.has(current.port) && /^\s+description Po1_SW-BRU-CORE[12]_Gi0\/0\/47-48$/i.test(line)) {
+        return line.replace('_Gi0/0/', '_Gi1/0/');
+      }
+      return physicalPeerDescription(name, current.port, line);
     }
 
     const hostname = /^hostname\s+(\S+)\s*$/i.exec(line);

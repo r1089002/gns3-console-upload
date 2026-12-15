@@ -1,5 +1,6 @@
 import {compactParkingRanges} from './ios-parking-ranges.mjs?v=20261130-1';
 import {makeSwitchAdminExplicit} from './ios-switch-admin.mjs?v=20261208-1';
+import {physicalPeerDescription} from './ios-24fa-peers.mjs?v=20261215-24fa-1';
 
 const FAST_ETHERNET = /^interface[ \t]+(?:FastEthernet|Fa)0\/([1-9]|1\d|2[0-4])[ \t]*$/i;
 const GIGABIT_ETHERNET = /^interface[ \t]+(?:GigabitEthernet|Gi)0\/([12])[ \t]*$/i;
@@ -96,7 +97,8 @@ function pairedSelfSignedStanzas(stanzas) {
   return pairs;
 }
 
-function writeFastEthernet(stanza, changes, output) {
+function writeFastEthernet(stanza, changes, output, host) {
+  const port = Number(FAST_ETHERNET.exec(stanza[0].line)[1]);
   let interfaceIndent = null;
   for (const { line, newline } of stanza) {
     const indent = /^[ \t]+/.exec(line)?.[0];
@@ -104,6 +106,10 @@ function writeFastEthernet(stanza, changes, output) {
     if (indent && command && !command.startsWith('!')) {
       interfaceIndent ??= indent;
       if (indent === interfaceIndent) {
+        if (command.startsWith('description ')) {
+          output.push(physicalPeerDescription(host, port, line), newline);
+          continue;
+        }
         switch (command) {
           case 'negotiation auto':
             changes.negotiation++;
@@ -267,6 +273,8 @@ export function prepareCatalyst2960(rawConfig, {compactRanges = false, legacyAcl
   };
   const stanzas = splitStanzas(rawConfig);
   const legacyNtp = legacyAcls ? prepareLegacyNtp(stanzas, legacyAcls) : null;
+  const hostnames = stanzas.flatMap(([head]) => /^hostname (\S+)$/.exec(normalized(head.line))?.[1] ?? []);
+  const host = hostnames.length === 1 ? hostnames[0] : null;
   const missingVlans = missingLabVlans(stanzas);
   const vlanInsertion = missingVlans.length && stanzas.find(([head]) => {
     const command = normalized(head.line);
@@ -330,7 +338,7 @@ export function prepareCatalyst2960(rawConfig, {compactRanges = false, legacyAcl
       const keep = omission && omission !== 'auxiliaryLines' ? body : body.filter(child => !child.line.trim());
       for (const child of keep) output.push(child.line, child.newline);
     } else if (FAST_ETHERNET.test(line)) {
-      writeFastEthernet(stanza, changes, output);
+      writeFastEthernet(stanza, changes, output, host);
     } else {
       for (const child of stanza) output.push(child.line, child.newline);
     }
@@ -338,6 +346,5 @@ export function prepareCatalyst2960(rawConfig, {compactRanges = false, legacyAcl
   const config = output.join('');
   const legacy = legacyNtp ? {numberedNtpAcls:legacyNtp.numbers} : {};
   if (!compactRanges) return {config, changes, ...legacy};
-  const hostnames = stanzas.flatMap(([head]) => /^hostname (\S+)$/.exec(normalized(head.line))?.[1] ?? []);
-  return {...compactAccessParking(config, changes, hostnames.length === 1 ? hostnames[0] : null), ...legacy};
+  return {...compactAccessParking(config, changes, host), ...legacy};
 }

@@ -8,7 +8,7 @@
   <title>PA440 uploader · Project 2026</title>
   <link rel="stylesheet" href="style.css?v=20261130-core-upload-1">
   <link rel="stylesheet" href="pan-upload.css?v=20261210-pan-shortcuts">
-  <script type="module" src="pan-upload-page.mjs?v=20261212-pa220-post-commit"></script>
+  <script type="module" src="pan-upload-page.mjs?v=20261215-24fa-1"></script>
 </head>
 <body>
 <main class="upload-app" id="app" data-phase="waiting">
@@ -56,6 +56,10 @@
           <select id="panosTarget" autocomplete="off" aria-describedby="panosTargetNote" disabled></select>
         </label>
         <p id="panosTargetNote" class="progress-note" role="status" hidden></p>
+        <details id="managementReview" class="progress-note" hidden>
+          <summary>MGT <span id="reviewAddress"></span> en SNMPv3 apart controleren · deze checklist verstuurt niets</summary>
+          <ol id="managementSteps"></ol>
+        </details>
       </div>
       <label id="vpnKeyControl" class="panos-method" for="vpnKey" hidden>
         <span>VPN-sleutel voor <code id="vpnKeyGateway"></code></span>

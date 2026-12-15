@@ -1,3 +1,5 @@
+import {physicalPeerDescription} from './ios-24fa-peers.mjs?v=20261215-24fa-1';
+
 const GIGABIT_PORT = String.raw`((?:GigabitEthernet|Gi)[ \t]*)(\d+\/\d+(?:\/\d+)?)(\.\d+)?`;
 const INTERFACE = new RegExp(String.raw`^(interface[ \t]+)${GIGABIT_PORT}([ \t]*)$`, 'i');
 const IPV4 = String.raw`(?:\d{1,3}\.){3}\d{1,3}`;
@@ -81,7 +83,8 @@ function rackPort(port, observed) {
   return VIRTUAL_PORTS.get(port);
 }
 
-function writePortSettings(children, isCopper, newline, output, changes) {
+function writePortSettings(children, host, port, newline, output, changes) {
+  const isCopper = port === 0 || port === 1;
   const childIndents = children.map(({ line }) => /^[ \t]+(?=[^ \t!])/.exec(line)?.[0]);
   const indent = childIndents.find(Boolean) ?? ' ';
   const direct = new Map();
@@ -119,7 +122,7 @@ function writePortSettings(children, isCopper, newline, output, changes) {
       }
       continue;
     }
-    output.push(child.line, child.newline);
+    output.push(command?.startsWith('description ') ? physicalPeerDescription(host, port, child.line) : child.line, child.newline);
   }
   if (enableAt === children.length) enable();
 }
@@ -134,6 +137,8 @@ export function prepareC8200L(rawConfig) {
   const mappedHeaders = new Set();
   const output = [];
   const stanzas = splitStanzas(rawConfig);
+  const hostnames = stanzas.flatMap(([head]) => /^hostname (\S+)$/.exec(normalized(head.line))?.[1] ?? []);
+  const host = hostnames.length === 1 ? hostnames[0] : null;
   const features = usedProtocolFeatures(stanzas);
   for (const [first, ...children] of stanzas) {
     const { line, newline } = first;
@@ -179,7 +184,7 @@ export function prepareC8200L(rawConfig) {
           mappedHeaders.add(key);
           changes.interfaces++;
           if (!suffix) {
-            writePortSettings(children, virtual === '0/0' || virtual === '0/1', newline, output, changes);
+            writePortSettings(children, host, Number(virtual.split('/')[1]), newline, output, changes);
             continue;
           }
         } else {
