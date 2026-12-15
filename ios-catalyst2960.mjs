@@ -1,6 +1,6 @@
 import {compactParkingRanges} from './ios-parking-ranges.mjs?v=20261130-1';
 import {makeSwitchAdminExplicit} from './ios-switch-admin.mjs?v=20261208-1';
-import {physicalPeerDescription} from './ios-24fa-peers.mjs?v=20261215-24fa-1';
+import {physicalPeerDescription} from './ios-24fa-peers.mjs?v=20261215-24fa-2';
 
 const FAST_ETHERNET = /^interface[ \t]+(?:FastEthernet|Fa)0\/([1-9]|1\d|2[0-4])[ \t]*$/i;
 const GIGABIT_ETHERNET = /^interface[ \t]+(?:GigabitEthernet|Gi)0\/([12])[ \t]*$/i;

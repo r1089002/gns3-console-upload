@@ -91,3 +91,28 @@ test('preserves banner text, other ports, subinterfaces, unknown hosts and custo
   const wrongPort = 'hostname S-NY\ninterface Fa0/23\n description TRUNK_naar_R_NY_FastEthernet0/1\nend';
   assert.equal(prepareCatalyst2960(wrongPort).config, wrongPort);
 });
+
+test('reviewed live and stored labels produce identical physical plans on all seven affected devices', () => {
+  for (const n of [1,2]) {
+    const host = 'SW-BRU-CORE' + n;
+    const original = coreSource(n);
+    const corrected = original.replace('FW_BRU_ethernet1/' + (n + 1), 'FW_BRU_ethernet1/' + n);
+    assert.deepEqual(prepareRack4Core(corrected, host, n), prepareRack4Core(original, host, n));
+  }
+  for (const site of ['NY','CHI']) {
+    const config = `hostname S-${site}\ninterface FastEthernet0/24\n description TRUNK_naar_R_${site}_GigabitEthernet0/1\nend`;
+    assert.equal(prepareCatalyst2960(config).config, config.replace('R_' + site + '_GigabitEthernet0/1','R-' + site + '_Gi0/0/1'));
+    const custom = config.replace('0/1\nend','0/1 custom\nend');
+    assert.equal(prepareCatalyst2960(custom).config, custom);
+  }
+  for (const [host,ports] of Object.entries(routers)) {
+    const render = current => ['hostname ' + host, ...ports.flatMap(([label],n) => {
+      if (current && host.toUpperCase() === 'R-PROVIDER') label = label.replace(/ethernet1\/[45]$/, 'ethernet1/' + (3 + n % 2));
+      if (current && host === 'R-CHI' && n === 0) label = label.replaceAll('ethernet1/3','ethernet1/1');
+      if (current && n === 1) label = label.replace('GigabitEthernet3/3','FastEthernet0/24');
+      return ['interface GigabitEthernet0/' + n, ' description ' + label,'!'];
+    }), 'end'].join('\n');
+    assert.notEqual(render(true), render(false));
+    assert.deepEqual(prepareC8200L(render(true)).config, prepareC8200L(render(false)).config);
+  }
+});

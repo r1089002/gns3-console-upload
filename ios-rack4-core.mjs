@@ -1,6 +1,6 @@
 import {compactParkingRanges} from './ios-parking-ranges.mjs?v=20261130-1';
 import {makeSwitchAdminExplicit} from './ios-switch-admin.mjs?v=20261208-1';
-import {physicalPeerDescription} from './ios-24fa-peers.mjs?v=20261215-24fa-1';
+import {physicalPeerDescription} from './ios-24fa-peers.mjs?v=20261215-24fa-2';
 
 const CORES = new Set(['SW-BRU-CORE1', 'SW-BRU-CORE2']);
 const SOURCE_PORT = /^(?:GigabitEthernet|Gi)0\/0\/(\d+)$/i;

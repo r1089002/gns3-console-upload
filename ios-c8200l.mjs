@@ -1,4 +1,4 @@
-import {physicalPeerDescription} from './ios-24fa-peers.mjs?v=20261215-24fa-1';
+import {physicalPeerDescription} from './ios-24fa-peers.mjs?v=20261215-24fa-2';
 
 const GIGABIT_PORT = String.raw`((?:GigabitEthernet|Gi)[ \t]*)(\d+\/\d+(?:\/\d+)?)(\.\d+)?`;
 const INTERFACE = new RegExp(String.raw`^(interface[ \t]+)${GIGABIT_PORT}([ \t]*)$`, 'i');
