@@ -239,7 +239,8 @@ export async function identifyPAN(exchange, {signal, identityPrompt, afterCommit
   return (await inspectPAN(exchange, signal, identityPrompt, {afterCommit})).device;
 }
 
-async function inspectPA440Console(exchange, promptText, signal) {
+// USB recovery and MGT inspection both require the same physical prompt after exit.
+export async function inspectPANConsole(exchange, promptText, {model, signal} = {}) {
   const initial = panPrompt(promptText);
   if (!initial) throw panError('PAN_PROMPT', 'Druk op Enter en meld je aan op de fysieke firewall.');
   const operational = initial.text.slice(0, -1) + '>';
@@ -248,10 +249,10 @@ async function inspectPA440Console(exchange, promptText, signal) {
     if (response.prompt?.text !== operational) throw identityError();
   }
   await preparePANConsole(exchange, operational, {signal});
-  const {device, prompt} = await inspectPAN(exchange, signal);
+  const {device, prompt} = await inspectPAN(exchange, signal, model === 'PA-220' ? operational : undefined);
   if (prompt.text !== operational) throw identityError();
-  if (device.model.toUpperCase() !== 'PA-440') {
-    throw panError('PAN_MODEL', `XML via MGT verwacht een PA-440. De console meldt een ${device.model}.`);
+  if (device.model.toUpperCase() !== model) {
+    throw panError('PAN_MODEL', `De uploader verwacht een ${model}. De console meldt een ${device.model}. Controleer het gekozen model.`);
   }
 
   return {device, prompt};
@@ -282,7 +283,7 @@ async function withPANXmlOutput(exchange, prompt, signal, read, {timeoutMs} = {}
 }
 
 export async function inspectPANManagement(exchange, promptText, {signal} = {}) {
-  const {device, prompt} = await inspectPA440Console(exchange, promptText, signal);
+  const {device, prompt} = await inspectPANConsole(exchange, promptText, {model:'PA-440', signal});
   const {body:interfaceLines} = await readPANOperational(exchange, 'show interface management', prompt, signal,
     'de uitlezing van de beheerpoort');
   const system = await withPANXmlOutput(exchange, prompt, signal, () =>
@@ -293,7 +294,7 @@ export async function inspectPANManagement(exchange, promptText, {signal} = {}) 
 }
 
 export async function readPA440RunningXML(exchange, promptText, {signal} = {}) {
-  const {device, prompt} = await inspectPA440Console(exchange, promptText, signal);
+  const {device, prompt} = await inspectPANConsole(exchange, promptText, {model:'PA-440', signal});
   if (panosTrain(device.version) !== '10.1') {
     throw panError('PAN_VERSION', `Dit downloadprofiel gebruikt PAN-OS 10.1. De PA-440 draait ${device.version}.`);
   }

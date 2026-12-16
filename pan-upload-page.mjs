@@ -1,9 +1,9 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261216-ny-loopback-1';
+import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261216-pa-clean-1';
 import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-ny-loopback-1';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261216-ny-loopback-1';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261216-pa-clean-1';
 import { panManagementReview, panMonitoringReview, physicalPBFIssue, panSiteIssue } from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -245,9 +245,11 @@ function render() {
   const idle = !operation && !writingManually && !leaving;
   const manual = open && idle;
   const prompt = panPrompt(transcript.prompt);
-  const promptReady = !rackPanel || (open && rackPromptRequested && rackPanel.allowsHostname(prompt?.hostname));
   enteringPassword = transcript.password || (enteringPassword && consoleInput.value !== '');
-  const canRead = manual && Boolean(prompt) && !transcript.more && !enteringPassword && promptReady;
+  const freshPrompt = manual && Boolean(prompt) && !transcript.more && !enteringPassword && (!rackPanel || rackPromptRequested);
+  const canRead = freshPrompt && (!rackPanel || rackPanel.allowsHostname(prompt.hostname));
+  // Only inspection and confirmed local recovery may use another rack hostname.
+  const canRecover = !downloadingXml && (canRead || (freshPrompt && rackPanel.hostnameState(prompt.hostname) === 'other'));
   const canCheck = canRead && prompt.mode === 'operational';
   const showMgt = mgtMode();
   const prepared = Boolean(selectedProfile()?.commands?.length);
@@ -275,9 +277,9 @@ function render() {
   blockCommit.disabled = !idle || (!open && consoleState !== 'closed');
   $('console-more').hidden = !manual || !transcript.more || transcript.mode === 'upload';
   $('checkDevice').hidden = showMgt;
-  $('checkDevice').disabled = !canCheck;
-  $('clearConfig').disabled = !canCheck || downloadingXml;
-  $('buildCleanConfig').disabled = isPA220 || !canCheck || downloadingXml;
+  $('checkDevice').disabled = !canRecover || prompt.mode !== 'operational';
+  $('clearConfig').disabled = !canRecover;
+  $('buildCleanConfig').disabled = isPA220 || !canRecover;
   const clearingConfig = operation?.label === clearConfigLabel || operation?.label === buildCleanConfigLabel;
   $('clearConfigStop').hidden = !clearingConfig;
   $('physicalDevice').textContent = checkedDevice
@@ -426,6 +428,7 @@ function invalidateMgtProfile() {
 }
 
 function showPromptHint() {
+  const prompt = panPrompt(transcript.prompt);
   if (transcript.password || enteringPassword) consoleMessage('Voer het wachtwoord van de fysieke firewall in.');
   else if (transcript.login) consoleMessage('Meld je aan op de fysieke firewall.');
   else if (transcript.more) consoleMessage(transcript.mode === 'upload'
@@ -433,12 +436,13 @@ function showPromptHint() {
     : 'Klik op Volgende pagina of onderbreek de uitvoer.');
   else if (rackPanel && !rackPromptRequested) {
     consoleMessage('Controleer de consolekabel en druk op Enter voor de toestelprompt.');
-  } else if (rackPanel?.hostnameState(panPrompt(transcript.prompt)?.hostname) === 'other') {
-    consoleMessage('De console toont een ander racktoestel. Controleer de kabel en druk opnieuw op Enter.');
+  } else if (rackPanel?.hostnameState(prompt?.hostname) === 'other') {
+    const exit = prompt.mode === 'configuration' ? ' Bij herstel verlaat de uploader eerst de configuratiemodus.' : '';
+    consoleMessage(`De console meldt ${prompt.hostname}. Je koos ${target}. De profielupload is geblokkeerd. Je kunt wel de aangesloten firewall herstellen met Clear config.${exit}`);
   } else if (mgtMode() && transcript.prompt) {
     consoleMessage('De toestelprompt is klaar. Klik op MGT controleren via USB.');
-  } else if (panPrompt(transcript.prompt)?.mode === 'configuration') {
-    consoleMessage('Je staat in de configuratiemodus. Bekijk of valideer de candidate. Gebruik exit voor een nieuwe toestelcontrole.');
+  } else if (prompt?.mode === 'configuration') {
+    consoleMessage('Je staat in de configuratiemodus. Gebruik exit voor een nieuwe toestelcontrole. Bij herstel doet de uploader dit zelf.');
   } else if (transcript.prompt && selectedProfile()?.commands?.length) {
     consoleMessage('De operationele prompt is klaar. De identiteit en candidate worden bij de upload gecontroleerd.');
   } else if (transcript.prompt) consoleMessage(checkedDevice
@@ -799,7 +803,11 @@ $('checkDevice').onclick = event => {
 
 function confirmClearConfig(device, signal, build) {
   const dialog = $('clearConfigConfirm');
-  $('clearConfigTarget').textContent = `${device.hostname} · ${device.model} · Serienummer ${device.serial}`;
+  const warning = $('clearConfigWarning');
+  warning.hidden = !rackPanel || rackPanel.hostnameState(device.hostname) === 'selected';
+  warning.textContent = warning.hidden ? '' :
+    `Je koos ${target} in het rack. Je herstelt de aangesloten firewall ${device.hostname}. Controleer het serienummer op het toestel.`;
+  $('clearConfigTarget').textContent = `${device.hostname} · ${device.model} · PAN-OS ${device.version} · Serienummer ${device.serial}`;
   $('clearConfigTitle').textContent = build ? 'Blanco XML maken en activeren?' : 'Clear config uitvoeren?';
   $('clearConfigEffect').textContent = build
     ? `Dit maakt of overschrijft ${PAN_CLEAN_SNAPSHOT}.xml met een schone beheerbasis en activeert die na validatie. De beheerpoort krijgt 192.168.1.1 en het netwerkverkeer kan worden onderbroken. Je geeft deze commit eenmalig vrij.`
@@ -829,13 +837,11 @@ function runCleanConfig(event, build) {
     let confirmed = false;
     let committing = false;
     try {
-      await preparePANConsole(exchange, prompt, {signal});
-      const identityPrompt = isPA220 ? prompt : undefined;
-      const expectedDevice = await identifyPAN(exchange, {signal, identityPrompt});
+      const {device:expectedDevice, prompt:operational} = await inspectPANConsole(exchange, prompt, {model:uploaderModel, signal});
+      const identityPrompt = isPA220 ? operational.text : undefined;
       if (leaving || signal.aborted || consoleState !== 'open') return;
-      if (expectedDevice.hostname.toLowerCase() !== panPrompt(prompt)?.hostname.toLowerCase() ||
-          (rackPanel && !rackPanel.allowsHostname(expectedDevice.hostname))) {
-        throw Object.assign(Error('De fysieke firewall is intussen gewijzigd. Controleer de kabel en de toestelprompt.'), {code:'PAN_IDENTITY'});
+      if (rackPanel?.hostnameState(expectedDevice.hostname) === 'missing') {
+        throw Object.assign(Error('Controleer de rackkeuze en vraag opnieuw de toestelprompt op.'), {code:'PAN_IDENTITY'});
       }
       checkedDevice = expectedDevice;
       confirmed = await confirmClearConfig(expectedDevice, signal, build);

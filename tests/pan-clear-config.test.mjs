@@ -1,10 +1,48 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clearPANConfig } from '../pan-upload-core.mjs';
+import { clearPANConfig, inspectPANConsole } from '../pan-upload-core.mjs';
 
 const device = {hostname:'FW-BRU', model:'PA-440', version:'10.1.3', serial:'0000003796'};
 const snapshot = 'Clean-Install-Configuration';
 const load = `load config from ${snapshot}`;
+
+function oldHostnameConsole({afterExit = 'admin@FW_Bru>', reported = 'FW_Bru', model = 'PA-440'} = {}) {
+  const commands = [];
+  const exchange = async command => {
+    commands.push(command);
+    if (command === 'exit') return 'exit\nExiting configuration mode\n' + afterExit;
+    if (command.startsWith('set cli ')) return command + '\nadmin@FW_Bru>';
+    assert.equal(command, 'show system info');
+    return `${command}\nhostname: ${reported}\nmodel: ${model}\nsw-version: 10.1.3\nserial: MOCK42\nadmin@FW_Bru>`;
+  };
+  return {commands, inspect:prompt => inspectPANConsole(exchange, prompt, {model:'PA-440'})};
+}
+
+for (const suffix of ['#', '>']) {
+  test(`controleert de oude USB-hostnaam vanaf ${suffix} zonder de kandidaat te wijzigen`, async () => {
+    const {commands, inspect} = oldHostnameConsole();
+    const {device, prompt} = await inspect('admin@FW_Bru' + suffix);
+    assert.equal(prompt.text, 'admin@FW_Bru>');
+    assert.equal(device.hostname, 'FW_Bru');
+    assert.equal(device.serial, 'MOCK42');
+    assert.equal(commands.includes('exit'), suffix === '#');
+    assert.equal(commands.at(-1), 'show system info');
+    assert.ok(commands.every(command => /^(?:exit$|set cli |show system info$)/.test(command)));
+  });
+}
+
+for (const afterExit of ['admin@FW-NY>', 'other@FW_Bru>', 'admin@FW_Bru#']) {
+  test(`stopt bij een onverwachte prompt na exit (${afterExit})`, async () => {
+    const {commands, inspect} = oldHostnameConsole({afterExit});
+    await assert.rejects(inspect('admin@FW_Bru#'), {code:'PAN_IDENTITY'});
+    assert.deepEqual(commands, ['exit']);
+  });
+}
+
+test('een oude racknaam laat geen afwijkend systeemantwoord of ander model toe', async () => {
+  await assert.rejects(oldHostnameConsole({reported:'FW-NY'}).inspect('admin@FW_Bru>'), {code:'PAN_IDENTITY'});
+  await assert.rejects(oldHostnameConsole({model:'PA-220'}).inspect('admin@FW_Bru>'), {code:'PAN_MODEL'});
+});
 
 function consoleFixture({overrides = {}, canCommit = () => true, expectedDevice = device} = {}) {
   const commands = [];
