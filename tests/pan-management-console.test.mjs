@@ -69,7 +69,7 @@ function system({address = ny, netmask = mask, mode = 'static', users, views = [
 function fixture(t, {
   model = 'PA-220', version = '10.2.3', address = bru, before = response(system()),
   after = response(system({address, users:[user()]})), runtime = 'Ip address: ' + address + '\nNetmask: ' + mask,
-  dirty, fail, noChanges = false, changeHost = false,
+  dirty, fail, noChanges = false, changeHost = false, activeRuleGroup,
 } = {}) {
   const expectedDevice = {model, hostname:model, version, serial:'TEST000003'};
   const prepared = upload(address);
@@ -77,7 +77,11 @@ function fixture(t, {
     hostname:model, model, serial:expectedDevice.serial, 'sw-version':version,
   };
   const identityXML = response(element('system', Object.entries(identity).map(([name,value]) => element(name, value))));
-  const vsys = response(element('entry', [], {name:'vsys1'}));
+  const entry = element('entry', [], {name:'vsys1'});
+  if (activeRuleGroup) {
+    entry.querySelector = selector => selector === `:scope > rulebase > ${activeRuleGroup} > rules > entry` || selector === ':scope > rulebase';
+  }
+  const vsys = response(entry);
   const responses = [identityXML, vsys, before, after];
   const parser = globalThis.DOMParser;
   t.after(() => {
@@ -195,6 +199,15 @@ test('wrong site, extra user, duplicate MGT, swapped or incomplete key commands 
   }
   assert.deepEqual(sent, []);
 });
+
+for (const kind of ['security', 'nat', 'pbf']) {
+  test('a missing ' + kind + ' group stops replacement before configure', async t => {
+    const {stage,sent} = fixture(t, {activeRuleGroup:kind});
+    await assert.rejects(stage(), error => safeError('PAN_CANDIDATE')(error) && error.message.includes(kind));
+    assert.ok(sent.includes(vsysRead));
+    assert.ok(!sent.includes('configure') && !sent.includes('delete rulebase') && !sent.includes('commit'));
+  });
+}
 
 for (const dirty of [1,2]) {
   test('pending candidate at check ' + dirty + ' is never replaced or committed', async t => {

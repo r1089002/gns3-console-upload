@@ -1,7 +1,7 @@
 import { SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
-import { boundPanSNMP } from './pan-management.mjs?v=20261216-pa-mgt-1';
+import { boundPanSNMP } from './pan-management.mjs?v=20261216-ny-loopback-1';
 import { boundSNMPCredentials, createSNMPEnvelope } from './upload-private-snmp.mjs?v=20261130-snmp-1';
 
 const $ = id => document.getElementById(id);
@@ -208,7 +208,7 @@ function select(entry, allowPrevious = false) {
   const panosPage = firewallUploader.value === 'pa220' ? './pa220-upload.html' : './palo-upload.html';
   const url = new URL(entry.kind === 'panos' ? panosPage : './upload.html', location.href);
   url.searchParams.set('rack', '1');
-  url.searchParams.set('v', entry.kind === 'panos' ? '20261216-pa-mgt-1' : '20261215-24fa-2');
+  url.searchParams.set('v', entry.kind === 'panos' ? '20261216-ny-loopback-1' : '20261215-24fa-2');
   if (token.test(launch)) url.searchParams.set('launch', launch);
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');

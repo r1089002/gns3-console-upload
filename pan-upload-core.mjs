@@ -1,5 +1,5 @@
 import {mgtAddressFor} from './pan-xml-mgt.mjs?v=20261204-panos-mgt-address';
-import {managedSourceIssue} from './pan-management.mjs?v=20261216-pa-mgt-1';
+import {managedSourceIssue} from './pan-management.mjs?v=20261216-ny-loopback-1';
 
 export const PAN_INPUT_MAX_BYTES = 2 * 1024 * 1024;
 export const PAN_PAGER_PROMPT = /^\u0007*(?:--More--|\(END\)|lines \d+-\d+)[ \t]*$/i;
@@ -386,7 +386,7 @@ async function planPANReplacement(queue, exchange, prompt, signal) {
   const vsys = await withPANXmlOutput(exchange, prompt, signal, () => readPANVirtualSystem(exchange, prompt, signal));
   const commands = [];
   // A partial export must never erase a complete set of active project rules.
-  for (const kind of ['security', 'nat']) {
+  for (const kind of ['security', 'nat', 'pbf']) {
     if (vsys.querySelector(`:scope > rulebase > ${kind} > rules > entry`) &&
         !queue.some(line => line.startsWith(`set rulebase ${kind} rules `))) {
       throw panError('PAN_CANDIDATE', `De firewall heeft ${kind}-regels die volledig ontbreken in de upload. Controleer de Configcache-bron.`);

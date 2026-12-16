@@ -1,5 +1,5 @@
 import {mgtAddressFor} from './pan-xml-mgt.mjs?v=20261204-panos-mgt-address';
-import {panSiteIssue} from './pan-24fa.mjs?v=20261215-24fa-1';
+import {panSiteIssue} from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 
 const system = 'set deviceconfig system ';
 const snmp = system + 'snmp-setting access-setting version v3 ';

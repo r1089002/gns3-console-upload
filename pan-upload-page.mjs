@@ -1,10 +1,10 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261216-pa-mgt-1';
-import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-pa-mgt-1';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261216-pa-mgt-1';
-import { panManagementReview, panSiteIssue } from './pan-24fa.mjs?v=20261215-24fa-1';
+import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261216-ny-loopback-1';
+import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-ny-loopback-1';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261216-ny-loopback-1';
+import { panManagementReview, panMonitoringReview, physicalPBFIssue, panSiteIssue } from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
 import { showCacheVerification } from './cache-verification.mjs?v=20261128-audit-1';
@@ -218,7 +218,8 @@ function showCachedProfile() {
   const steps = automatic ? [
     `Na activatie gebruikt ${target} het vaste adres ${mgtAddress}/24 op de beheerpoort. Controleer HTTPS via die poort.`,
     'Beide modellen gebruiken dezelfde Zabbix-gebruiker. De uploader haalt het privéprofiel van deze vestiging op bij verzending (SHA-256 en AES). Voor een bestaande gebruiker vraagt hij eerst bevestiging.',
-    'Na een commit leest de uploader het adres en het SNMPv3-profiel terug. Controleer daarna in Zabbix of er nieuwe metingen binnenkomen.',
+    'Na een commit leest de uploader het beheeradres en het SNMPv3-profiel terug.',
+    panMonitoringReview(target),
   ] : panManagementReview(profile.commands ?? [], target);
   $('managementSteps').replaceChildren(...steps.map(step => {
     const item = document.createElement('li');
@@ -1069,7 +1070,9 @@ async function applyCacheSource(data) {
     const label = `Configcache van ${cacheDate.format(captured)} · PAN-OS ${data.panosVersion}` +
       (data.skipped ? ` · ${data.skipped} onderdelen overgeslagen` : '');
     for (const profile of profiles) {
-      if (managedUSB(profile) && profile.commands) profile.managementIssue = managedSourceIssue(profile.commands, target);
+      if (managedUSB(profile) && profile.commands) {
+        profile.managementIssue = managedSourceIssue(profile.commands, target) || physicalPBFIssue(profile.commands, target);
+      }
     }
     cachedSource = {profiles, capturedAt:data.capturedAt, verification:data.verification};
     $('cache-label').textContent = label;

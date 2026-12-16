@@ -1,5 +1,5 @@
-import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261216-pa-mgt-1';
-import {hostnameSetting, panSiteIssue} from './pan-24fa.mjs?v=20261215-24fa-1';
+import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261216-ny-loopback-1';
+import {hostnameSetting, panSiteIssue} from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 
 export const PA440_101_TRAIN = '10.1';
 
