@@ -1,9 +1,9 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261217-pa-job-wait-1';
+import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261217-pa-job-diagnostics-1';
 import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-ny-loopback-1';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261217-pa-job-wait-1';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261217-pa-job-diagnostics-1';
 import { panManagementReview, panMonitoringReview, physicalPBFIssue, panSiteIssue } from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -679,6 +679,13 @@ async function runConsole(label, action, {deferTranscript = false} = {}) {
   }
 }
 
+function jobMessage(label, job, fallback) {
+  if (!job) return fallback;
+  const minutes = Math.floor(job.elapsedSeconds / 60);
+  const seconds = job.elapsedSeconds % 60;
+  return `${label} ${job.id} · ${job.status}/${job.result} · ${minutes}m ${seconds}s`;
+}
+
 function operationError(error) {
   const message = typeof error?.code === 'string' && error.code.startsWith('PAN_')
     ? error.message : 'De consolebewerking is onderbroken.';
@@ -783,7 +790,7 @@ $('mgtStage').onclick = event => {
       const {validated} = await stagePAN(reviewed.commands, exchange, {
         expectedDevice:reviewed.device, requiredModel:CACHE_TARGET_MODEL, requiredTrain:panosTrain(reviewed.device.version), signal,
         validateAfterStage:true,
-        onValidation: () => { if (!leaving) mgtMessage('De PA-440 valideert de MGT-instellingen…'); },
+        onValidation: job => { if (!leaving) mgtMessage(jobMessage('Validatiejob', job, 'De PA-440 valideert de MGT-instellingen…')); },
       });
       if (!leaving) mgtMessage(validated
         ? 'MGT staat klaar in de candidate en is gevalideerd. Activeer de instellingen met een handmatige commit en controleer MGT opnieuw.'
@@ -865,20 +872,20 @@ function runCleanConfig(event, build) {
         if (!leaving) message(build ? 'Bouwen geannuleerd.' : 'Clear config geannuleerd.');
         return;
       }
-      const onStage = stage => {
+      const onStage = (stage, job) => {
         if (stage === 'load' || stage === 'build') {
           message(build ? 'Schone kandidaat opbouwen…' : `${PAN_CLEAN_SNAPSHOT} laden…`);
           progress(0, 0);
           status('De kandidaat wordt vervangen.', 'waiting', build ? buildCleanConfigLabel : 'Clear config');
           invalidateMgtProfile();
         } else if (stage === 'validate') {
-          message('PAN-OS valideert de schone kandidaat…');
+          message(jobMessage('Validatiejob', job, 'PAN-OS valideert de schone kandidaat…'));
         } else if (stage === 'save') {
           message('Gevalideerde snapshot opslaan op het toestel…');
         } else {
           committing = true;
           checkedDevice = null;
-          message('Validatie geslaagd. Wachten op het resultaat van de commitjob…');
+          message(jobMessage('Commitjob', job, 'Validatie geslaagd. Wachten op het resultaat van de commitjob…'));
         }
       };
       const options = {expectedDevice, identityPrompt, signal, onStage, canCommit:() => confirmed && !signal.aborted};
@@ -978,15 +985,15 @@ $('upload').onclick = event => {
           if (leaving || signal.aborted) return;
           status('Bestaande kandidaat vervangen…', 'uploading', 'Upload actief');
         },
-        onValidation() {
+        onValidation(job) {
           if (leaving || signal.aborted) return;
-          status('Alle opdrachten bevestigd. De firewall valideert de candidate…', 'uploading', 'Validatie actief');
+          status(jobMessage('Validatiejob', job, 'Alle opdrachten bevestigd. De firewall valideert de candidate…'), 'uploading', 'Validatie actief');
         },
-        onCommit() {
+        onCommit(job) {
           if (leaving || signal.aborted) return;
           committing = true;
           checkedDevice = null;
-          status('Validatie geslaagd. Wachten op het resultaat van de commitjob…', 'uploading', 'Commit actief');
+          status(jobMessage('Commitjob', job, 'Validatie geslaagd. Wachten op het resultaat van de commitjob…'), 'uploading', 'Commit actief');
         },
         onProgress(count, total) {
           if (leaving || signal.aborted) return;

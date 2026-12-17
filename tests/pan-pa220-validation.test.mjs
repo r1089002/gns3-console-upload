@@ -5,7 +5,7 @@ import {stagePAN} from '../pan-upload-core.mjs';
 const command = 'set address QA-LAB ip-netmask 192.0.2.1/32';
 const defaultSerialTimeout = 20_000;
 
-function fixture({model = 'PA-220', replyMs = 27_000, result = 'OK', replyId = 8, commitReplyMs = 0, pendingValidation = 0, pendingCommit = 0} = {}) {
+function fixture({model = 'PA-220', replyMs = 27_000, result = 'OK', replyId = 8, commitReplyMs = 0, pendingValidation = 0, pendingCommit = 0, commandReply = '[edit]'} = {}) {
   const expectedDevice = {model, hostname:model, version:model === 'PA-220' ? '10.2.0' : '10.1.3', serial:'0100000008'};
   const sent = [];
   let prompt = `admin@${model}>`;
@@ -27,7 +27,7 @@ function fixture({model = 'PA-220', replyMs = 27_000, result = 'OK', replyId = 8
         response = 'Entering configuration mode\n[edit]\n';
         break;
       case command:
-        response = '[edit]\n';
+        response = commandReply + '\n';
         break;
       case 'validate full':
         response = 'Validate job enqueued with jobid 8\n8\n[edit]\n';
@@ -56,8 +56,8 @@ function fixture({model = 'PA-220', replyMs = 27_000, result = 'OK', replyId = 8
   };
   return {
     sent,
-    stage: (commitAfterStage = false) => stagePAN([command], exchange, {
-      expectedDevice, validateAfterStage:true, commitAfterStage, canCommit:()=>true,
+    stage: (commitAfterStage = false, callbacks = {}) => stagePAN([command], exchange, {
+      expectedDevice, validateAfterStage:true, commitAfterStage, canCommit:()=>true, ...callbacks,
     }),
   };
 }
@@ -91,11 +91,20 @@ test('the PA-220 can confirm a commit that takes more than five minutes without 
   assert.equal(sent.filter(line => line === 'run show jobs id 9').length,1);
 });
 
-test('the PA-440 keeps the existing commit response limit and does not resend a timed-out commit', async () => {
+test('the PA-440 can confirm a commit that takes more than five minutes without resending it', async () => {
   const {stage,sent} = fixture({model:'PA-440', replyMs:0, commitReplyMs:313_000});
-  await assert.rejects(stage(true), {code:'PAN_EXCHANGE'});
+  assert.deepEqual(await stage(true), {count:1, validated:true, jobId:'9', operationalPrompt:'admin@PA-440>'});
   assert.equal(sent.filter(line => line === 'commit').length,1);
-  assert.ok(!sent.includes('run show jobs id 9'));
+  assert.equal(sent.filter(line => line === 'run show jobs id 9').length,1);
+});
+
+test('neither physical model resends a commit whose initial response exceeds fifteen minutes', async () => {
+  for (const model of ['PA-220', 'PA-440']) {
+    const {stage,sent} = fixture({model, replyMs:0, commitReplyMs:900_000});
+    await assert.rejects(stage(true), {code:'PAN_EXCHANGE'});
+    assert.equal(sent.filter(line => line === 'commit').length,1);
+    assert.ok(!sent.includes('run show jobs id 9'));
+  }
 });
 
 function advanceJobClock(t) {
@@ -142,4 +151,27 @@ test('commit waiting remains bounded and never resends the commit', async t => {
   await assert.rejects(stage(true), {code:'PAN_COMMIT', message:/15 minuten.*show jobs id 9/});
   assert.equal(sent.filter(line => line === 'commit').length,1);
   assert.equal(sent.filter(line => line === 'run show jobs id 9').length,4);
+});
+
+
+test('template object refusal is explicit and stops before validation and commit', async () => {
+  const {stage,sent} = fixture({model:'PA-440', replyMs:0, commandReply:'Server error : set failed, may need to override template object ethernet1/1 first\n[edit]'});
+  await assert.rejects(stage(true), {code:'PAN_TEMPLATE', message:/ethernet1\/1.*show panorama status.*show config pushed-template/});
+  assert.ok(!sent.includes('validate full'));
+  assert.ok(!sent.includes('commit'));
+  assert.ok(!sent.some(line => line.includes('setting template') || line.includes('shared-policy')));
+});
+
+
+test('job progress exposes the genuine job ID and status while waiting', async t => {
+  advanceJobClock(t);
+  const {stage,sent} = fixture({replyMs:0, pendingValidation:1, pendingCommit:1});
+  const validation = [], commits = [];
+  await stage(true, {onValidation:job => { if (job) validation.push(job); }, onCommit:job => { if (job) commits.push(job); }});
+  assert.deepEqual(validation.map(({id,status,result}) => [id,status,result]), [['8','ACT','PEND'],['8','FIN','OK']]);
+  assert.deepEqual(commits.map(({id,status,result}) => [id,status,result]), [['9','ACT','PEND'],['9','FIN','OK']]);
+  assert.ok(validation[1].elapsedSeconds >= 240);
+  assert.ok(commits[1].elapsedSeconds >= 240);
+  assert.equal(sent.filter(line => line === 'validate full').length,1);
+  assert.equal(sent.filter(line => line === 'commit').length,1);
 });

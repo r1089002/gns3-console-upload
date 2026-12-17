@@ -34,6 +34,14 @@ function panError(code, message) {
   return Object.assign(new Error(message), {code});
 }
 
+function requireNoTemplateConflict(lines) {
+  const conflict = lines?.find(line => /may need to override template object/i.test(line));
+  if (!conflict) return;
+  const object = /may need to override template object ([\w./:-]+) first\b/i.exec(conflict)?.[1];
+  const detail = object ? `: Server error: set failed, may need to override template object ${object} first.` : '.';
+  throw panError('PAN_TEMPLATE', `De firewall weigert een lokale wijziging aan een templateobject${detail} Controleer show panorama status en show config pushed-template. Laat je beheerder de template beoordelen. Schakel template of shared policy alleen uit nadat je hebt bevestigd dat het toestel lokaal beheerd wordt. Er is geen commit gestart.`);
+}
+
 function inputError(line) {
   return panError('PAN_INPUT', `Regel ${line} bevat geen ondersteunde, volledig ingevulde PAN-OS-set-opdracht.`);
 }
@@ -437,6 +445,7 @@ async function replaceCandidateFromRunning(exchange, prompt, signal, cleanup) {
   for (const command of cleanup) {
     const reply = await readPANAtPrompt(exchange, command, prompt, signal,
       'het verwijderen van de bestaande projectconfiguratie', {scripting:true});
+    requireNoTemplateConflict(reply);
     const alreadyAbsent = reply?.length === 1 && /^Object doesn't exist\.?$/i.test(reply[0]);
     if (reply?.length !== 0 && !alreadyAbsent) {
       throw panError('PAN_CANDIDATE', `De firewall weigerde “${command}”. Bekijk de console.`);
@@ -484,7 +493,7 @@ async function withPANScripting(exchange, prompt, signal, run, {followCommit = f
   return followCommit ? {...result, operationalPrompt} : result;
 }
 
-async function validatePANProfile(exchange, prompt, signal, {queryTimeoutMs} = {}) {
+async function validatePANProfile(exchange, prompt, signal, {queryTimeoutMs, onJob = () => {}} = {}) {
   const operation = 'de PAN-OS-validatie';
   const started = await readPANAtPrompt(exchange, 'validate full', prompt, signal, operation, {timeoutMs:60000, scripting:true});
   const id = started?.map(line => /^Validate job enqueued with jobid (\d{1,10})$/i.exec(line)?.[1]).find(Boolean);
@@ -494,13 +503,15 @@ async function validatePANProfile(exchange, prompt, signal, {queryTimeoutMs} = {
     throw panError('PAN_VALIDATION', 'De firewall heeft de start van de validatie niet bevestigd.');
   }
 
-  const deadline = performance.now() + PAN_JOB_WAIT_MS;
+  const startedAt = performance.now();
+  const deadline = startedAt + PAN_JOB_WAIT_MS;
   do {
     const output = await readPANAtPrompt(exchange, `run show jobs id ${id}`, prompt, signal, operation,
       {timeoutMs:queryTimeoutMs, scripting:true});
     const result = output?.map(line => /\b(\d+)\s+Validate\s+(PEND|ACT|FIN)\s+(PEND|OK|FAIL)\b/.exec(line))
       .find(row => row?.[1] === id);
     if (!result) throw panError('PAN_VALIDATION', `Het resultaat van validatiejob ${id} is niet te lezen.`);
+    onJob({id, status:result[2], result:result[3], elapsedSeconds:Math.floor((performance.now() - startedAt) / 1000)});
     if (result[2] === 'FIN') {
       if (result[3] === 'OK') return true;
       throw panError('PAN_VALIDATION', `De firewall keurde de kandidaat af in validatiejob ${id}. Bekijk de fout in de console.`);
@@ -522,22 +533,44 @@ async function enterPANConfiguration(exchange, prompt, signal, scripting = false
   return reply.prompt;
 }
 
-async function loadPANCleanSnapshot(exchange, prompt, signal) {
+async function loadPANCleanSnapshot(exchange, prompt, signal, device) {
   const load = name => readPANAtPrompt(exchange, `load config from ${name}`, prompt, signal,
     'het laden van de schone snapshot', {timeoutMs:60000});
-  let name = PAN_CLEAN_SNAPSHOT;
-  let reply = await load(name);
-  if (reply?.some(line => /\b(?:file(?: .+)? (?:not found|does not exist)|no such file)\b/i.test(line))) {
-    name += '.xml';
-    reply = await load(name);
+  const missingSnapshot = () => {
+    const action = device.model.toUpperCase() === 'PA-440' && panosTrain(device.version) === '10.1'
+      ? 'Gebruik Maak blanco XML en wacht op bevestigde opslag en commit.'
+      : 'Plaats eerst een betrouwbare, bij dit model en deze PAN-OS-versie passende schone snapshot.';
+    return panError('PAN_SNAPSHOT', `De schone snapshot ${PAN_CLEAN_SNAPSHOT}.xml ontbreekt. ${action}`);
+  };
+  const listingCommand = 'load config from ?';
+  const listingReply = await readCommand(exchange, listingCommand, signal, 'de controle van beschikbare snapshots', 60000);
+  if (listingReply.prompt?.text !== prompt.text) {
+    throw panError('PAN_SNAPSHOT', 'De firewall gaf de configuratieprompt niet terug na de bestandscontrole.');
   }
+  const listing = commandBody(listingReply, listingCommand, prompt) ?? listingReply.lines;
+  const recognized = listing.some(line => /^<value>\s+Filename\.?$/i.test(line));
+  const xmlName = `${PAN_CLEAN_SNAPSHOT}.xml`;
+  let name = PAN_CLEAN_SNAPSHOT;
+  if (recognized) {
+    name = [xmlName, PAN_CLEAN_SNAPSHOT].find(file => listing.some(line => line === file || line.startsWith(file + ' ') || line.startsWith(file + '\t')));
+    if (!name) throw missingSnapshot();
+  }
+  const missing = reply => reply?.some(line => /\b(?:file(?: .+)? (?:not found|does not exist)|no such file)\b/i.test(line));
+  let reply = await load(name);
+  requireNoTemplateConflict(reply);
+  if (missing(reply) && !recognized) {
+    name = xmlName;
+    reply = await load(name);
+    requireNoTemplateConflict(reply);
+  }
+  if (missing(reply)) throw missingSnapshot();
   const loaded = reply?.length === 1 && /^Config loaded from (\S+?)\.?$/i.exec(reply[0])?.[1];
   if (loaded !== name && !(name === PAN_CLEAN_SNAPSHOT && loaded === `${name}.xml`)) {
     throw panError('PAN_SNAPSHOT', `De firewall bevestigde het laden van ${PAN_CLEAN_SNAPSHOT} niet. Bekijk de console.`);
   }
 }
 
-async function commitPANCandidate(exchange, prompt, signal, {scripting = false, commandTimeoutMs = 300000} = {}) {
+async function commitPANCandidate(exchange, prompt, signal, {scripting = false, commandTimeoutMs = PAN_JOB_WAIT_MS, onJob = () => {}} = {}) {
   // The committed configuration can change the hostname on this same serial session.
   const read = async (command, timeoutMs) => {
     const reply = await readCommand(exchange, command, signal, 'de PAN-OS-commit', timeoutMs);
@@ -552,12 +585,14 @@ async function commitPANCandidate(exchange, prompt, signal, {scripting = false, 
     /^Commit job enqueued with jobid (\d{1,10})\.?$/i.exec(line)?.[1]).find(Boolean);
   if (!id) throw panError('PAN_COMMIT', 'De firewall gaf geen herkenbare commitjob terug. Controleer de commitstatus in de console.');
 
-  const deadline = performance.now() + PAN_JOB_WAIT_MS;
+  const startedAt = performance.now();
+  const deadline = startedAt + PAN_JOB_WAIT_MS;
   do {
     const output = await read(`run show jobs id ${id}`);
     const row = output?.map(line => /\b(\d+)\s+Commit\s+(PEND|ACT|FIN)\s+(PEND|OK|FAIL)\b/.exec(line))
       .find(result => result?.[1] === id);
     if (!row) throw panError('PAN_COMMIT', `Het resultaat van commitjob ${id} is niet te lezen.`);
+    onJob({id, status:row[2], result:row[3], elapsedSeconds:Math.floor((performance.now() - startedAt) / 1000)});
     if (row[2] === 'FIN') {
       if (row[3] === 'OK') return id;
       throw panError('PAN_COMMIT', `Commitjob ${id} is mislukt. Bekijk de fout in de console.`);
@@ -592,7 +627,7 @@ export async function clearPANConfig(exchange, {identityPrompt, expectedDevice, 
     const configuration = await enterPANConfiguration(send, prompt, signal);
     requirePANCommitPermission(canCommit);
     onStage('load');
-    await loadPANCleanSnapshot(send, configuration, signal);
+    await loadPANCleanSnapshot(send, configuration, signal, device);
     for (const command of ['show deviceconfig system', 'show network interface ethernet']) {
       const body = await readPANAtPrompt(send, command, configuration, signal, 'de controle van de geladen snapshot', {timeoutMs:60000});
       if (!body || body.some(line => /^(?:Invalid syntax|Unknown command|Server error|Error:)/i.test(line))) {
@@ -600,11 +635,11 @@ export async function clearPANConfig(exchange, {identityPrompt, expectedDevice, 
       }
     }
     onStage('validate');
-    if (await validatePANProfile(send, configuration, signal)) {
+    if (await validatePANProfile(send, configuration, signal, {onJob:job => onStage('validate', job)})) {
       requirePANCommitPermission(canCommit);
       checkAbort(signal);
       onStage('commit');
-      jobId = await commitPANCandidate(send, configuration, signal);
+      jobId = await commitPANCandidate(send, configuration, signal, {onJob:job => onStage('commit', job)});
     }
   } finally {
     if (!signal?.aborted && currentPrompt?.mode === 'configuration' && currentPrompt.user === prompt.user) {
@@ -758,6 +793,7 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, canCommit =
     onStage('build');
     for (const command of original.commands) {
       const reply = await readPANAtPrompt(send, command, configuration, signal, 'het bouwen van de schone kandidaat', {scripting:true});
+      requireNoTemplateConflict(reply);
       if (reply?.length !== 0) {
         throw panError('PAN_CANDIDATE', `De firewall bevestigde “${command}” niet. Bekijk de console.`);
       }
@@ -767,7 +803,7 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, canCommit =
       throw panError('PAN_CANDIDATE', 'De kandidaat bevat nog projectinstellingen of het admin-account is gewijzigd.');
     }
     onStage('validate');
-    const changes = await validatePANProfile(send, configuration, signal);
+    const changes = await validatePANProfile(send, configuration, signal, {onJob:job => onStage('validate', job)});
     requirePANCommitPermission(canCommit);
     onStage('save');
     const name = `${PAN_CLEAN_SNAPSHOT}.xml`;
@@ -780,7 +816,7 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, canCommit =
     requirePANCommitPermission(canCommit);
     checkAbort(signal);
     onStage('commit');
-    return {name, jobId:await commitPANCandidate(send, configuration, signal, {scripting:true})};
+    return {name, jobId:await commitPANCandidate(send, configuration, signal, {scripting:true, onJob:job => onStage('commit', job)})};
   }, {followCommit:true});
 }
 
@@ -994,6 +1030,7 @@ export async function stagePAN(commands, exchange, {
     for (const [index, command] of queue.entries()) {
       const response = await readCommand(send, command, signal, `opdracht ${index + 1} van ${queue.length}`);
       const body = commandBody(response, command, configuration) ?? (scripting ? response.lines : null);
+      requireNoTemplateConflict(body);
       if (response.prompt?.text !== configurationPrompt || body?.join('\n') !== '[edit]') {
         throw panError('PAN_COMMAND', `PAN-OS-opdracht ${index + 1} van ${queue.length} werd niet bevestigd. Controleer de kandidaat in de console.`);
       }
@@ -1004,14 +1041,14 @@ export async function stagePAN(commands, exchange, {
     onValidation();
     // On the PA-220 a job status reply can outlast the normal serial deadline.
     const isPA220 = device.model.toUpperCase() === 'PA-220';
-    const validationOptions = isPA220 ? {queryTimeoutMs:60000} : undefined;
+    const validationOptions = {queryTimeoutMs:isPA220 ? 60000 : undefined, onJob:onValidation};
     const validated = await validatePANProfile(send, configuration, signal, validationOptions);
     if (!commitAfterStage || !validated) return {count:queue.length, validated};
     requirePANCommitPermission(canCommit);
     checkAbort(signal);
     onCommit();
     const jobId = await commitPANCandidate(send, configuration, signal,
-      {scripting:true, commandTimeoutMs:isPA220 ? 540000 : undefined});
+      {scripting:true, onJob:onCommit});
     return {count:queue.length, validated, jobId};
   };
   if (!scripting) return apply(exchange);

@@ -51,6 +51,7 @@ function consoleFixture({overrides = {}, canCommit = () => true, expectedDevice 
     'show system info': () => `hostname: ${device.hostname}\nmodel: ${device.model}\nsw-version: ${device.version}\nserial: ${device.serial}` +
       (ztp === undefined ? '' : `\nzero-touch-provisioning: ${ztp}`),
     configure: () => { prompt = 'admin@FW-BRU#'; return 'Entering configuration mode\n[edit]'; },
+    'load config from ?': `${snapshot}   2026/12/17 14:25:00       2.0K\n<value>              Filename\nInvalid syntax.\n[edit]`,
     [load]: `Config loaded from ${snapshot}\n[edit]`,
     'show deviceconfig system': 'system {\n  hostname PA-440;\n}\n[edit]',
     'show network interface ethernet': 'ethernet;\n[edit]',
@@ -79,7 +80,7 @@ test('laadt, leest uit, valideert en bevestigt de eigen commitjob bij een gewijz
   const {commands, run} = consoleFixture();
   assert.deepEqual(await run(), {jobId:'42', operationalPrompt:'admin@PA-440>'});
   assert.deepEqual(commands, [
-    'show system info', 'configure', load, 'show deviceconfig system', 'show network interface ethernet',
+    'show system info', 'configure', 'load config from ?', load, 'show deviceconfig system', 'show network interface ethernet',
     'validate full', 'run show jobs id 41', 'commit', 'run show jobs id 42', 'exit',
   ]);
 });
@@ -103,11 +104,12 @@ test('ZTP verhindert Maak blanco XML al bij de identiteitscontrole', async () =>
 
 test('probeert alleen de XML-naamvariant als PAN-OS meldt dat de snapshot ontbreekt', async () => {
   const {commands, run} = consoleFixture({overrides:{
+    'load config from ?':'Invalid syntax.\n[edit]',
     [load]: 'File not found.\n[edit]',
     [`${load}.xml`]: `Config loaded from ${snapshot}.xml\n[edit]`,
   }});
   assert.deepEqual(await run(), {jobId:'42', operationalPrompt:'admin@PA-440>'});
-  assert.deepEqual(commands.slice(2, 4), [load, `${load}.xml`]);
+  assert.deepEqual(commands.slice(2, 5), ['load config from ?', load, `${load}.xml`]);
 });
 
 for (const [label, options, code, lastAllowed] of [
@@ -143,4 +145,36 @@ test('bevestigt een al actieve snapshot met een lege diff', async () => {
   assert.deepEqual(await run(), {jobId:null, operationalPrompt:'admin@FW-BRU>'});
   assert.ok(commands.includes('run show config diff'));
   assert.ok(!commands.includes('commit'));
+});
+
+
+test('a missing blank XML is reported separately after checking both filenames, without committing', async () => {
+  const {commands, run} = consoleFixture({overrides:{
+    'load config from ?':'Invalid syntax.\n[edit]',
+    [load]:'File not found.\n[edit]',
+    [`${load}.xml`]:'File not found.\n[edit]',
+  }});
+  await assert.rejects(run, {code:'PAN_SNAPSHOT', message:/Clean-Install-Configuration\.xml ontbreekt.*Maak blanco XML/});
+  assert.deepEqual(commands.slice(2, 5), ['load config from ?', load, `${load}.xml`]);
+  assert.ok(!commands.includes('validate full'));
+  assert.ok(!commands.includes('commit'));
+});
+
+
+test('recognized filename list stops before loading if the clean snapshot is absent', async () => {
+  const {commands, run} = consoleFixture({overrides:{
+    'load config from ?':'running-config.xml   2026/12/17 14:25:00       8.5K\n<value>              Filename\nInvalid syntax.\n[edit]',
+  }});
+  await assert.rejects(run, {code:'PAN_SNAPSHOT', message:/Clean-Install-Configuration\.xml ontbreekt/});
+  assert.deepEqual(commands, ['show system info', 'configure', 'load config from ?', 'exit']);
+});
+
+test('recognized filename list selects the existing XML filename without a failed bare-name load', async () => {
+  const {commands, run} = consoleFixture({overrides:{
+    'load config from ?':`${snapshot}.xml   2026/12/17 14:25:00       2.0K\n<value>              Filename\nInvalid syntax.\n[edit]`,
+    [`${load}.xml`]:`Config loaded from ${snapshot}.xml\n[edit]`,
+  }});
+  assert.deepEqual(await run(), {jobId:'42', operationalPrompt:'admin@PA-440>'});
+  assert.deepEqual(commands.slice(2,4), ['load config from ?', `${load}.xml`]);
+  assert.ok(!commands.includes(load));
 });
