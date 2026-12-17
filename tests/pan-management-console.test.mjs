@@ -69,12 +69,13 @@ function system({address = ny, netmask = mask, mode = 'static', users, views = [
 function fixture(t, {
   model = 'PA-220', version = '10.2.3', address = bru, before = response(system()),
   after = response(system({address, users:[user()]})), runtime = 'Ip address: ' + address + '\nNetmask: ' + mask,
-  dirty, fail, noChanges = false, changeHost = false, activeRuleGroup,
+  dirty, dirtyPassword = false, ztp, fail, noChanges = false, changeHost = false, activeRuleGroup,
 } = {}) {
   const expectedDevice = {model, hostname:model, version, serial:'TEST000003'};
   const prepared = upload(address);
   const identity = {
     hostname:model, model, serial:expectedDevice.serial, 'sw-version':version,
+    ...(ztp === undefined ? {} : {'zero-touch-provisioning':ztp}),
   };
   const identityXML = response(element('system', Object.entries(identity).map(([name,value]) => element(name, value))));
   const entry = element('entry', [], {name:'vsys1'});
@@ -113,7 +114,7 @@ function fixture(t, {
         break;
       case 'show config diff':
       case 'run show config diff':
-        body = ++diffCount === dirty ? '+ fake-pending-change' : '';
+        body = ++diffCount === dirty ? (dirtyPassword ? '+ phash fake-password-hash' : '+ fake-pending-change') : '';
         break;
       case 'set cli op-command-xml-output on': xml = true; break;
       case 'set cli op-command-xml-output off': xml = false; break;
@@ -215,6 +216,21 @@ for (const dirty of [1,2]) {
     await assert.rejects(stage(), safeError('PAN_CANDIDATE'));
     assert.ok(!sent.includes('load config from running-config.xml') && !sent.includes('commit'));
   });
+}
+
+for (const [model, version] of [['PA-220', '10.2.3'], ['PA-440', '10.1.3']]) {
+  for (const address of [bru, ny]) {
+    test(`${model} ${address}: ZTP blocks configuration before candidate access`, async t => {
+      const {stage,sent} = fixture(t, {model,version,address,ztp:'In Progress'});
+      await assert.rejects(stage(), error => error.code === 'PAN_ZTP' && /logs wissen/.test(error.message));
+      assert.ok(!sent.includes('show config diff') && !sent.includes('configure') && !sent.includes('set system ztp disable'));
+    });
+    test(`${model} ${address}: pending first-login password gives private recovery guidance`, async t => {
+      const {stage,sent} = fixture(t, {model,version,address,ztp:'Disabled',dirty:1,dirtyPassword:true});
+      await assert.rejects(stage(), error => safeError('PAN_CANDIDATE')(error) && /wachtwoordwijziging.*commit/.test(error.message));
+      assert.ok(!sent.includes('configure') && !sent.includes('commit'));
+    });
+  }
 }
 
 for (const [label, before] of Object.entries({

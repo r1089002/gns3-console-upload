@@ -66,6 +66,12 @@ De fysieke Cisco-console toont de volledige verstuurde opdrachten, ook wanneer I
 
 Bij **FW-NY** en **FW-BRU** staan de Configcache-datum en het doelprofiel boven de uploadknop. Kies bij **PAN-OS-doelversie** de reeks van de aangesloten firewall en open **Configuratie bekijken** om de klaargezette `set`-opdrachten te zien.
 
+Bij iedere fysieke USB-upload vraagt de rackuploader de gekozen Configcache-kopie opnieuw op. Een onbevestigde bron blokkeert de overdracht. Is de kopie of inhoud intussen gewijzigd, dan toont de pagina de vernieuwde regels ter beoordeling. Start de upload daarna opnieuw via dezelfde consoleverbinding.
+
+**Toestel controleren** vermeldt de ZTP-stand wanneer PAN-OS die levert. Een firewall met actieve ZTP blokkeert de configuratie- en herstelknoppen. Voor handmatige inrichting moet de firewall in standaardmodus staan. De operationele opdracht `set system ztp disable` kan op het toestel een wisactie en herstart veroorzaken; de uploader voert ze nooit automatisch uit.
+
+Na een eerste aanmelding kan een gewijzigd admin-wachtwoord nog uitsluitend in de kandidaat staan. Als deze situatie wordt vastgesteld, geeft de uploader gerichte instructies om `show config diff` en `show config list changes` te controleren en de bedoelde accountwijziging afzonderlijk te valideren en committen, of bewust te verwerpen. Daarna kan de blanco-XML-builder of de profielupload opnieuw worden gestart.
+
 Verbind de USB-console en meld je aan tot je de `>`-prompt ziet. Het aanmeldwachtwoord is leesbaar tijdens het typen. Na Enter wordt het invulveld gewist. De automatische upload schermt VPN- en SNMPv3-opdrachten met hun antwoorden af. Een handmatig opgevraagde vergelijking kan gevoelige gegevens bevatten. Bij toestelcontrole en upload schakelt de pagina de CLI-paginering uit en stelt ze de terminalhoogte en -breedte in op 500. De pagina controleert het fysieke toestel en de candidate voordat ze de configuratiecommando’s verstuurt.
 
 De profielen **PAN-OS 10.1** en **PAN-OS 10.2** passen de vertaalregels toe op de gekozen PAN-OS 11.2-kopie uit Configcache van FW-BRU of FW-NY. Nieuwe adressen, policies en poortinstellingen gaan mee wanneer de bron voldoet aan de ondersteunde configuratiestructuur. **Bronversie** toont de oorspronkelijke USB-regels voor de PA-VM. Een upload controleert het model, de gekozen PAN-OS-reeks en de candidate. [Compatibele firmware per model](https://docs.paloaltonetworks.com/compatibility-matrix/reference/supported-os-releases-by-model/palo-alto-networks-next-gen-firewalls)

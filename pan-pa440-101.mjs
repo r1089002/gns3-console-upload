@@ -1,4 +1,4 @@
-import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261216-pa-clean-1';
+import {panosTrain, preparePAN} from './pan-upload-core.mjs?v=20261217-pa-preflight-1';
 import {hostnameSetting, panSiteIssue} from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 
 export const PA440_101_TRAIN = '10.1';

@@ -162,6 +162,16 @@ export async function preparePANConsole(exchange, promptText, {signal} = {}) {
 
 const identityFields = {model:'model', version:'sw-version', hostname:'hostname', serial:'serial'};
 
+export const PAN_ZTP_GUIDANCE = 'Zero Touch Provisioning (ZTP) is actief of nog niet afgerond. Gebruik standaardmodus voor handmatige configuratie. De opdracht set system ztp disable kan configuratie en logs wissen en het toestel herstarten. Voer die alleen bewust uit.';
+
+export function panZtpBlocksConfiguration(device) {
+  return typeof device?.ztp === 'string' && !/^disabled$/i.test(device.ztp);
+}
+
+function requirePANStandardMode(device) {
+  if (panZtpBlocksConfiguration(device)) throw panError('PAN_ZTP', PAN_ZTP_GUIDANCE);
+}
+
 function identityError() {
   return panError('PAN_IDENTITY', 'De identiteit van de aangesloten Palo Alto-firewall kon niet worden bevestigd.');
 }
@@ -188,10 +198,13 @@ async function readPANXmlIdentity(exchange, prompt, signal, timeoutMs) {
     const system = result?.firstElementChild;
     if (reply.prompt?.text !== prompt.text || result?.children.length !== 1 || system?.localName !== 'system') throw identityError();
     const fields = [...system.children];
-    return Object.fromEntries(Object.entries(identityFields).map(([key, field]) => {
+    const device = Object.fromEntries(Object.entries(identityFields).map(([key, field]) => {
       const matches = fields.filter(node => node.localName === field);
       return [key, matches.length === 1 && !matches[0].children.length ? matches[0].textContent.trim() : undefined];
     }));
+    const ztp = fields.filter(node => node.localName === 'zero-touch-provisioning');
+    if (ztp.length) device.ztp = ztp.length === 1 && !ztp[0].children.length ? ztp[0].textContent.trim() : '';
+    return device;
   }, {timeoutMs});
 }
 
@@ -231,6 +244,7 @@ async function inspectPAN(exchange, signal, identityPrompt, {afterCommit = false
     fields.set(match[1], match[2]);
   }
   const device = Object.fromEntries(Object.entries(identityFields).map(([key, field]) => [key, fields.get(field)]));
+  if (fields.has('zero-touch-provisioning')) device.ztp = fields.get('zero-touch-provisioning');
   if (!validIdentity(device) || device.hostname.toLowerCase() !== response.prompt.hostname.toLowerCase()) throw identityError();
   return {device, prompt:response.prompt};
 }
@@ -343,6 +357,15 @@ async function readCandidateDiff(exchange, prompt, signal, scripting = false) {
   if (diff?.length === 0 || diff?.join('\n') === 'No configuration changes.') return [];
   if (diff?.some(line => /^[+-]\s+\S/.test(line))) return diff;
   throw panError('PAN_CANDIDATE', 'De PAN-OS-kandidaatconfiguratie kon niet worden gecontroleerd.');
+}
+
+const pendingAccountGuidance = 'Controleer show config diff en show config list changes. Valideer en commit de bedoelde accountwijziging afzonderlijk, of verwerp ze bewust. Controleer daarna de kandidaat opnieuw.';
+
+function pendingCandidateError(diff, message) {
+  if (diff.some(line => /^[+-]\s+(?:phash|password)\b/i.test(line))) {
+    return panError('PAN_CANDIDATE', `Er staat een wachtwoordwijziging in de kandidaat. ${pendingAccountGuidance}`);
+  }
+  return panError('PAN_CANDIDATE', message);
 }
 
 async function readPANVirtualSystem(exchange, prompt, signal) {
@@ -553,6 +576,7 @@ export async function clearPANConfig(exchange, {identityPrompt, expectedDevice, 
   if (!validIdentity(expected)) throw identityError();
   const {device, prompt} = await inspectPAN(exchange, signal, identityPrompt);
   if (Object.keys(identityFields).some(field => device[field] !== expected[field])) throw identityError();
+  requirePANStandardMode(device);
 
   let currentPrompt = prompt;
   let operationalPrompt = null;
@@ -692,7 +716,20 @@ function planPANCleanBuild(config) {
   for (const [field, value] of Object.entries(cleanServices)) {
     if (services[field]?.textContent.trim() !== value) commands.push(`set deviceconfig system service ${field} ${value}`);
   }
-  return {commands, users:management.users.outerHTML.replace(/>\s+</g, '><')};
+  return {commands, users:management.users};
+}
+
+function samePANUsers(left, right) {
+  return left.outerHTML.replace(/>\s+</g, '><') === right.outerHTML.replace(/>\s+</g, '><');
+}
+
+function onlyPANAdminPasswordChanged(candidate, running) {
+  const copy = candidate.cloneNode(true);
+  const password = copy.querySelector(':scope > entry[name="admin"] > phash');
+  const active = running.querySelector(':scope > entry[name="admin"] > phash');
+  if (!password?.textContent.trim() || !active?.textContent.trim() || password.textContent === active.textContent) return false;
+  password.textContent = active.textContent;
+  return samePANUsers(copy, running);
 }
 
 export async function buildPANCleanConfig(exchange, {expectedDevice, canCommit = () => false, signal, onStage = () => {}} = {}) {
@@ -701,14 +738,18 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, canCommit =
   if (!validIdentity(expected)) throw identityError();
   const {device, prompt} = await inspectPAN(exchange, signal);
   if (Object.keys(identityFields).some(field => device[field] !== expected[field])) throw identityError();
+  requirePANStandardMode(device);
   if (device.model.toUpperCase() !== 'PA-440' || panosTrain(device.version) !== '10.1') {
     throw panError('PAN_MODEL', 'Maak blanco XML vereist een PA-440 met PAN-OS 10.1.');
   }
   const readCandidate = async (send, from) => planPANCleanBuild(await readPANCleanXML(send, from, signal, 'show config candidate', 'config'));
   const original = await readCandidate(exchange, prompt);
   const runningUsers = await readPANCleanXML(exchange, prompt, signal, 'show config running xpath mgt-config/users', 'users');
-  if (runningUsers.outerHTML.replace(/>\s+</g, '><') !== original.users) {
-    throw panError('PAN_CANDIDATE', 'Het admin-account of een andere accountinstelling is gewijzigd in de kandidaat. Controleer die wijziging afzonderlijk.');
+  if (!samePANUsers(runningUsers, original.users)) {
+    const reason = onlyPANAdminPasswordChanged(original.users, runningUsers)
+      ? 'Het admin-wachtwoord staat nog gewijzigd in de kandidaat.'
+      : 'Het admin-account of een andere accountinstelling is gewijzigd in de kandidaat.';
+    throw panError('PAN_CANDIDATE', `${reason} ${pendingAccountGuidance}`);
   }
   return withPANScripting(exchange, prompt, signal, async send => {
     requirePANCommitPermission(canCommit);
@@ -721,7 +762,7 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, canCommit =
       }
     }
     const result = original.commands.length ? await readCandidate(send, configuration) : original;
-    if (result.commands.length || result.users !== original.users) {
+    if (result.commands.length || !samePANUsers(result.users, original.users)) {
       throw panError('PAN_CANDIDATE', 'De kandidaat bevat nog projectinstellingen of het admin-account is gewijzigd.');
     }
     onStage('validate');
@@ -918,6 +959,7 @@ export async function stagePAN(commands, exchange, {
   if (Object.keys(identityFields).some(field => device[field] !== expected[field])) {
     throw panError('PAN_IDENTITY', 'De aangesloten firewall komt niet meer overeen met de gecontroleerde firewall.');
   }
+  requirePANStandardMode(device);
 
   if (requiredTrain !== undefined && (!requiredTrain || panosTrain(device.version) !== requiredTrain)) {
     throw panError('PAN_VERSION', `Dit profiel vereist PAN-OS ${requiredTrain}. De fysieke firewall draait PAN-OS ${device.version}.`);
@@ -929,8 +971,9 @@ export async function stagePAN(commands, exchange, {
   if (plan && (!['PA-220', 'PA-440'].includes(device.model.toUpperCase()) || !['10.1', '10.2'].includes(panosTrain(device.version)))) {
     throw panError('PAN_MANAGEMENT', 'Dit beheerprofiel vereist een PA-220 of PA-440 met PAN-OS 10.1 of 10.2.');
   }
-  if ((!fullProfile || plan) && (await readCandidateDiff(exchange, prompt, signal)).length) {
-    throw panError('PAN_CANDIDATE', 'Er staan al wijzigingen in de candidate. Bekijk ze in de console.');
+  if (!fullProfile || plan) {
+    const diff = await readCandidateDiff(exchange, prompt, signal);
+    if (diff.length) throw pendingCandidateError(diff, 'Er staan al wijzigingen in de candidate. Bekijk ze in de console.');
   }
   const previousUsers = plan && await preflightManagement(exchange, prompt, signal, plan, confirmExistingSNMP);
   const cleanup = fullProfile ? await planPANReplacement(queue, exchange, prompt, signal) : [];
@@ -939,8 +982,9 @@ export async function stagePAN(commands, exchange, {
   const apply = async send => {
     const configuration = await enterPANConfiguration(send, prompt, signal, scripting);
     // A confirmation dialog can leave time for a second admin to edit the candidate.
-    if (plan && (await readCandidateDiff(send, configuration, signal, true)).length) {
-      throw panError('PAN_CANDIDATE', 'De kandidaat is intussen gewijzigd. Controleer die wijzigingen eerst op de firewall.');
+    if (plan) {
+      const diff = await readCandidateDiff(send, configuration, signal, true);
+      if (diff.length) throw pendingCandidateError(diff, 'De kandidaat is intussen gewijzigd. Controleer die wijzigingen eerst op de firewall.');
     }
     if (fullProfile) {
       onReplace();

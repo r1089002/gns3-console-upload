@@ -1,9 +1,9 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261216-pa-clean-1';
+import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261217-pa-preflight-1';
 import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-ny-loopback-1';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261216-pa-clean-1';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261217-pa-preflight-1';
 import { panManagementReview, panMonitoringReview, physicalPBFIssue, panSiteIssue } from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -132,6 +132,7 @@ function managementBlock(profile) {
   if (!managedUSB(profile)) return '';
   if (cachedSource.verification !== 'verified') return 'Voor MGT en SNMPv3 is de actuele, geverifieerde Configcache nodig. Ververs de bron in GNS3.';
   if (!rackPanel?.readPanSNMP) return 'Het privéprofiel voor SNMPv3 ontbreekt. Ververs GNS3 en open Upload config opnieuw vanuit het rack.';
+  if (!rackPanel?.recheckSource) return 'De actuele broncontrole ontbreekt. Open Upload config opnieuw vanuit het rack.';
   return profile.managementIssue || '';
 }
 
@@ -251,6 +252,7 @@ function render() {
   // Only inspection and confirmed local recovery may use another rack hostname.
   const canRecover = !downloadingXml && (canRead || (freshPrompt && rackPanel.hostnameState(prompt.hostname) === 'other'));
   const canCheck = canRead && prompt.mode === 'operational';
+  const ztpBlocked = panZtpBlocksConfiguration(checkedDevice);
   const showMgt = mgtMode();
   const prepared = Boolean(selectedProfile()?.commands?.length);
   const vpnGateway = selectedProfile()?.vpnGateway;
@@ -278,12 +280,13 @@ function render() {
   $('console-more').hidden = !manual || !transcript.more || transcript.mode === 'upload';
   $('checkDevice').hidden = showMgt;
   $('checkDevice').disabled = !canRecover || prompt.mode !== 'operational';
-  $('clearConfig').disabled = !canRecover;
-  $('buildCleanConfig').disabled = isPA220 || !canRecover;
+  $('clearConfig').disabled = !canRecover || ztpBlocked;
+  $('buildCleanConfig').disabled = isPA220 || !canRecover || ztpBlocked;
   const clearingConfig = operation?.label === clearConfigLabel || operation?.label === buildCleanConfigLabel;
   $('clearConfigStop').hidden = !clearingConfig;
   $('physicalDevice').textContent = checkedDevice
-    ? `${checkedDevice.hostname} · ${checkedDevice.model} · PAN-OS ${checkedDevice.version} · Serienummer ${checkedDevice.serial}`
+    ? `${checkedDevice.hostname} · ${checkedDevice.model} · PAN-OS ${checkedDevice.version} · Serienummer ${checkedDevice.serial}` +
+      (checkedDevice.ztp !== undefined ? ` · ZTP: ${checkedDevice.ztp || 'onbekend'}` : '')
     : 'Fysieke firewall nog niet gecontroleerd.';
   $('target-control').hidden = !cachedSource;
   targetVersion.disabled = !cachedSource || operation !== null || leaving;
@@ -294,7 +297,7 @@ function render() {
   const upload = $('upload');
   const uploadLabel = blockCommit.checked ? 'Naar candidate uploaden' : 'Uploaden en activeren';
   if (upload.textContent !== uploadLabel) upload.textContent = uploadLabel;
-  upload.disabled = showMgt || !targetKnown || !canCheck || !prepared || Boolean(waitingForVPNKey || managementBlock(selectedProfile()));
+  upload.disabled = showMgt || !targetKnown || !canCheck || !prepared || ztpBlocked || Boolean(waitingForVPNKey || managementBlock(selectedProfile()));
   $('stop').hidden = operation === null || clearingConfig;
   $('stop').textContent = operation?.label === 'Toestel controleren' ? 'Controle stoppen' : 'Upload stoppen';
   $('panosMethodLabel').hidden = isPA220 || !targetKnown;
@@ -436,6 +439,8 @@ function showPromptHint() {
     : 'Klik op Volgende pagina of onderbreek de uitvoer.');
   else if (rackPanel && !rackPromptRequested) {
     consoleMessage('Controleer de consolekabel en druk op Enter voor de toestelprompt.');
+  } else if (panZtpBlocksConfiguration(checkedDevice)) {
+    consoleMessage(PAN_ZTP_GUIDANCE);
   } else if (rackPanel?.hostnameState(prompt?.hostname) === 'other') {
     const exit = prompt.mode === 'configuration' ? ' Bij herstel verlaat de uploader eerst de configuratiemodus.' : '';
     consoleMessage(`De console meldt ${prompt.hostname}. Je koos ${target}. De profielupload is geblokkeerd. Je kunt wel de aangesloten firewall herstellen met Clear config.${exit}`);
@@ -641,24 +646,31 @@ targetVersion.onchange = () => {
   if (!targetVersion.disabled && !leaving) showCachedProfile();
 };
 
-async function runConsole(label, action) {
+async function runConsole(label, action, {deferTranscript = false} = {}) {
   const owned = session;
   const prompt = transcript.prompt;
   const controller = new AbortController();
   operation = { controller, label };
-  transcript.beginUpload();
+  let transcriptStarted = !deferTranscript;
+  if (transcriptStarted) transcript.beginUpload();
   consoleInput.value = '';
   consoleMessage('Handmatige invoer komt terug zodra deze consolebewerking klaar is.');
   render();
   try {
-    const exchange = (command, options) => owned.exchange(command, {
-      ...options,
-      onWritten: recordConsoleWrite(command, {sensitive:Boolean(options?.sensitive) ||
-        /^(?:run )?(?:validate|commit|show jobs)(?: |$)/i.test(command)}),
-    });
+    const exchange = (command, options) => {
+      if (!transcriptStarted) {
+        transcript.beginUpload();
+        transcriptStarted = true;
+      }
+      return owned.exchange(command, {
+        ...options,
+        onWritten: recordConsoleWrite(command, {sensitive:Boolean(options?.sensitive) ||
+          /^(?:run )?(?:validate|commit|show jobs)(?: |$)/i.test(command)}),
+      });
+    };
     await action(exchange, controller.signal, prompt);
   } finally {
-    transcript.endUpload();
+    if (transcriptStarted) transcript.endUpload();
     operation = null;
     if (leaving) return;
     if (consoleState === 'open') showPromptHint();
@@ -792,7 +804,10 @@ $('checkDevice').onclick = event => {
       const identity = await identifyPAN(exchange, {signal, identityPrompt:isPA220 ? prompt : undefined});
       if (leaving || signal.aborted || consoleState !== 'open') return;
       checkedDevice = identity;
-      if (targetKnown) status('Vergelijk de fysieke gegevens met het gekozen GNS3-toestel.', 'ready', 'Toestel gecontroleerd');
+      if (targetKnown) {
+        if (panZtpBlocksConfiguration(identity)) status(PAN_ZTP_GUIDANCE, 'error', 'ZTP actief');
+        else status('Vergelijk de fysieke gegevens met het gekozen GNS3-toestel.', 'ready', 'Toestel gecontroleerd');
+      }
     } catch (error) {
       if (leaving || !targetKnown) return;
       if (signal.aborted) status('Toestelcontrole gestopt.', 'stopped', 'Gestopt');
@@ -844,6 +859,7 @@ function runCleanConfig(event, build) {
         throw Object.assign(Error('Controleer de rackkeuze en vraag opnieuw de toestelprompt op.'), {code:'PAN_IDENTITY'});
       }
       checkedDevice = expectedDevice;
+      if (panZtpBlocksConfiguration(expectedDevice)) throw Object.assign(Error(PAN_ZTP_GUIDANCE), {code:'PAN_ZTP'});
       confirmed = await confirmClearConfig(expectedDevice, signal, build);
       if (!confirmed) {
         if (!leaving) message(build ? 'Bouwen geannuleerd.' : 'Clear config geannuleerd.');
@@ -912,6 +928,12 @@ $('upload').onclick = event => {
   status('Console voorbereiden en fysieke firewall controleren…', 'uploading', 'Upload actief');
   void runConsole('Upload actief', async (exchange, signal, prompt) => {
     try {
+      if (managedUSB(profile)) {
+        if (!await recheckUploadSource(profile, signal)) return;
+        if (transcript.prompt !== prompt || transcript.login || transcript.password) {
+          throw Object.assign(Error('De consoleprompt is tijdens de broncontrole veranderd. Controleer het toestel opnieuw.'), {code:'PAN_PROMPT'});
+        }
+      }
       await preparePANConsole(exchange, prompt, {signal});
       const identityPrompt = isPA220 ? prompt : undefined;
       const expectedDevice = checkedBeforeUpload ?? await identifyPAN(exchange, {signal, identityPrompt});
@@ -1027,7 +1049,7 @@ $('upload').onclick = event => {
       return;
     }
     if (!signal.aborted) (rackPanel?.celebrate ?? celebrateUpload)();
-  });
+  }, {deferTranscript:managedUSB(profile)});
 };
 
 $('stop').onclick = $('mgtStop').onclick = $('clearConfigStop').onclick = event => {
@@ -1042,7 +1064,30 @@ function displayedModel(profile) {
   return profile.models.includes(uploaderModel) ? uploaderModel : profile.models.join(' / ');
 }
 
-async function applyCacheSource(data) {
+async function recheckUploadSource(profile, signal) {
+  status('Actuele Configcache-verificatie controleren…', 'uploading', 'Bron controleren');
+  const {snapshot, error} = await rackPanel.recheckSource().catch(() => ({error:'cache_failed'}));
+  if (leaving || signal.aborted) return false;
+  if (error || snapshot?.verification !== 'verified') {
+    cachedSource.verification = error === 'cache_updating' ? 'previous' : snapshot?.verification;
+    showCacheVerification($('cache-verification'), cachedSource.verification, true);
+    clearVPNKey();
+    status('De actuele Configcache-opslag is niet bevestigd. Ververs de bron in GNS3 en kies de firewall opnieuw.', 'error', 'Bron onbevestigd');
+    return false;
+  }
+  if (snapshot.capturedAt !== cachedSource.capturedAt || snapshot.config !== cachedSource.config ||
+      snapshot.panosVersion !== cachedSource.panosVersion || snapshot.skipped !== cachedSource.skipped) {
+    cachedSource = null;
+    clearVPNKey();
+    await applyCacheSource(snapshot, profile.id);
+    if (cachedSource) status('Configcache heeft een vernieuwde kopie geleverd. Bekijk de vernieuwde regels en start de upload opnieuw.', 'ready', 'Bron vernieuwd');
+    return false;
+  }
+  showCacheVerification($('cache-verification'), 'verified', true);
+  return true;
+}
+
+async function applyCacheSource(data, preferredProfile) {
   if (leaving || cachedSource) return;
   try {
     const train = panosTrain(data.panosVersion);
@@ -1080,7 +1125,8 @@ async function applyCacheSource(data) {
         profile.managementIssue = managedSourceIssue(profile.commands, target) || physicalPBFIssue(profile.commands, target);
       }
     }
-    cachedSource = {profiles, capturedAt:data.capturedAt, verification:data.verification};
+    cachedSource = {profiles, capturedAt:data.capturedAt, verification:data.verification,
+      config:data.config, panosVersion:data.panosVersion, skipped:data.skipped};
     $('cache-label').textContent = label;
     showCacheVerification($('cache-verification'), data.verification, true);
     $('cacheSource').hidden = false;
@@ -1089,7 +1135,7 @@ async function applyCacheSource(data) {
       const label = model === uploaderModel ? `PAN-OS ${profile.train} · ${model}` : profile.label;
       return new Option(label, profile.id);
     }));
-    targetVersion.value = isPA220 ? 'pan102'
+    targetVersion.value = profiles.some(profile => profile.id === preferredProfile && profile.commands?.length) ? preferredProfile : isPA220 ? 'pan102'
       : profiles.find(profile => profile.id === 'pan101' && profile.commands?.length)?.id ?? 'native';
     showCachedProfile();
   } catch {

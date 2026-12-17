@@ -94,6 +94,7 @@ function detachPanel() {
   if (!current) return;
   for (const kind of current.profileRequests.keys()) finishProfile(current, kind);
   finishXML(current, {error:'cancelled'});
+  finishSourceCheck(current, {error:'cancelled'});
   current.observer?.disconnect();
   if (usb) {
     usb.session.onData = null;
@@ -162,6 +163,29 @@ function requestXML(selection, basis) {
   });
 }
 
+function finishSourceCheck(selection, result) {
+  const pending = selection.sourceCheck;
+  if (!pending) return;
+  selection.sourceCheck = null;
+  clearTimeout(pending.timer);
+  pending.resolve(result);
+}
+
+// Reuse the authenticated selection request without reloading the iframe or
+// releasing its USB session. The response is bound to this device and request.
+function recheckSource(selection) {
+  if (selection !== current || closing || selection.pending || selection.sourceCheck || !window.opener || window.opener.closed) {
+    return Promise.resolve({error:'cache_failed'});
+  }
+  const id = crypto.randomUUID().replaceAll('-', '');
+  return new Promise(resolve => {
+    const timer = setTimeout(() => finishSourceCheck(selection, {error:'timeout'}), 30000);
+    selection.sourceCheck = {id, timer, resolve};
+    window.opener.postMessage({version:1,type:'rack-upload-select',ticket,request:id,
+      device:selection.entry.id,allowPrevious:false}, origin);
+  });
+}
+
 function deliver(selection) {
   if (selection !== current || !selection.handlers || !selection.reply) return;
   const reply = selection.reply;
@@ -208,7 +232,7 @@ function select(entry, allowPrevious = false) {
   const panosPage = firewallUploader.value === 'pa220' ? './pa220-upload.html' : './palo-upload.html';
   const url = new URL(entry.kind === 'panos' ? panosPage : './upload.html', location.href);
   url.searchParams.set('rack', '1');
-  url.searchParams.set('v', entry.kind === 'panos' ? '20261216-pa-clean-1' : '20261215-24fa-2');
+  url.searchParams.set('v', entry.kind === 'panos' ? '20261217-pa-preflight-1' : '20261215-24fa-2');
   if (token.test(launch)) url.searchParams.set('launch', launch);
   if (entry.kind === 'panos') url.searchParams.set('device', entry.name);
   const frame = document.createElement('iframe');
@@ -244,6 +268,7 @@ window.attachRackUploadPanel = (frameWindow, handlers) => {
       : undefined,
     readVPNKey:privateIKE && selection.entry.kind === 'panos'
       ? (gateway, capturedAt) => readVPNKey(selection, gateway, capturedAt) : undefined,
+    recheckSource:selection.entry.kind === 'panos' ? () => recheckSource(selection) : undefined,
     downloadPanosXML:panosXML && selection.entry.kind === 'panos'
       ? basis => requestXML(selection, basis) : undefined,
     panosXML101,
@@ -311,6 +336,9 @@ window.addEventListener('message', event => {
   } else if (ticket && event.origin === origin && data.type === 'rack-upload-source' && data.ticket === ticket &&
       current?.request === data.request && current.entry.id === data.device) {
     finishSelection(current, data);
+  } else if (ticket && event.origin === origin && data.type === 'rack-upload-source' && data.ticket === ticket &&
+      current?.sourceCheck?.id === data.request && current.entry.id === data.device) {
+    finishSourceCheck(current, {snapshot:data.snapshot, error:data.error});
   } else if (ticket && event.origin === origin && data.ticket === ticket &&
       ['rack-upload-snmp', 'rack-upload-ike', 'rack-upload-pan-snmp'].includes(data.type) && current?.entry.id === data.device) {
     const kind = data.type.slice('rack-upload-'.length);

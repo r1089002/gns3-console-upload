@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { clearPANConfig, inspectPANConsole } from '../pan-upload-core.mjs';
+import { buildPANCleanConfig, clearPANConfig, inspectPANConsole } from '../pan-upload-core.mjs';
 
 const device = {hostname:'FW-BRU', model:'PA-440', version:'10.1.3', serial:'0000003796'};
 const snapshot = 'Clean-Install-Configuration';
@@ -44,11 +44,12 @@ test('een oude racknaam laat geen afwijkend systeemantwoord of ander model toe',
   await assert.rejects(oldHostnameConsole({model:'PA-220'}).inspect('admin@FW_Bru>'), {code:'PAN_MODEL'});
 });
 
-function consoleFixture({overrides = {}, canCommit = () => true, expectedDevice = device} = {}) {
+function consoleFixture({overrides = {}, canCommit = () => true, expectedDevice = device, ztp} = {}) {
   const commands = [];
   let prompt = 'admin@FW-BRU>';
   const responses = {
-    'show system info': () => `hostname: ${device.hostname}\nmodel: ${device.model}\nsw-version: ${device.version}\nserial: ${device.serial}`,
+    'show system info': () => `hostname: ${device.hostname}\nmodel: ${device.model}\nsw-version: ${device.version}\nserial: ${device.serial}` +
+      (ztp === undefined ? '' : `\nzero-touch-provisioning: ${ztp}`),
     configure: () => { prompt = 'admin@FW-BRU#'; return 'Entering configuration mode\n[edit]'; },
     [load]: `Config loaded from ${snapshot}\n[edit]`,
     'show deviceconfig system': 'system {\n  hostname PA-440;\n}\n[edit]',
@@ -81,6 +82,23 @@ test('laadt, leest uit, valideert en bevestigt de eigen commitjob bij een gewijz
     'show system info', 'configure', load, 'show deviceconfig system', 'show network interface ethernet',
     'validate full', 'run show jobs id 41', 'commit', 'run show jobs id 42', 'exit',
   ]);
+});
+
+test('ZTP verhindert het laden van de blanco snapshot vóór elke configuratiewijziging', async () => {
+  const {commands, run} = consoleFixture({ztp:'In Progress'});
+  await assert.rejects(run, {code:'PAN_ZTP'});
+  assert.deepEqual(commands, ['show system info']);
+});
+
+test('ZTP verhindert Maak blanco XML al bij de identiteitscontrole', async () => {
+  const sent = [];
+  const exchange = async command => {
+    sent.push(command);
+    assert.equal(command, 'show system info');
+    return `show system info\nhostname: ${device.hostname}\nmodel: ${device.model}\nsw-version: ${device.version}\nserial: ${device.serial}\nzero-touch-provisioning: In Progress\nadmin@${device.hostname}>`;
+  };
+  await assert.rejects(buildPANCleanConfig(exchange, {expectedDevice:device, canCommit:() => true}), {code:'PAN_ZTP'});
+  assert.deepEqual(sent, ['show system info']);
 });
 
 test('probeert alleen de XML-naamvariant als PAN-OS meldt dat de snapshot ontbreekt', async () => {
