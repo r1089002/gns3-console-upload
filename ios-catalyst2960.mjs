@@ -1,3 +1,4 @@
+import {prepareIOSDns} from './ios-dns.mjs?v=20261218-cisco-dns-1';
 import {compactParkingRanges} from './ios-parking-ranges.mjs?v=20261130-1';
 import {makeSwitchAdminExplicit} from './ios-switch-admin.mjs?v=20261208-1';
 import {physicalPeerDescription} from './ios-24fa-peers.mjs?v=20261215-24fa-2';
@@ -9,7 +10,9 @@ const PREAMBLE = /^(?:\s*!.*|\s*(?:Building configuration\.\.\.|Current configur
 const SELF_SIGNED_PKI = /^crypto[ \t]+pki[ \t]+(trustpoint|certificate[ \t]+chain)[ \t]+(TP-self-signed-\d+)[ \t]*$/i;
 const SELF_SIGNED_CERTIFICATE = /^[ \t]+certificate[ \t]+self-signed[ \t]+[\da-f]+(?:[ \t]+nvram:[\w./#-]+\.cer)?[ \t]*$/i;
 const ACCESS_SWITCHES = new Set(['S-CHI', 'S-NY', 'SW-BRU-ACC1', 'SW-BRU-ACC2']);
-const LAB_VLANS = [10, 20, 100, 200, 999, 1000];
+// VLAN names in the reviewed 24Fa lab are kept in vlan.dat on the access switches.
+const LAB_VLAN_NAMES = new Map([[10,'DATA'],[20,'Wireless'],[100,'MGMT'],[200,'SERVERS'],[999,'PARKING'],[1000,'NATIVE']]);
+const LAB_VLANS = [...LAB_VLAN_NAMES.keys()];
 const VLAN_DEFINITION = /^(?:no )?vlan (\d+(?:[-,]\d+)*)$/;
 const PORT_VLAN = /^switchport (?:(?:access|voice|trunk native) vlan|trunk allowed vlan) (\d+(?:[-,]\d+)*)$/;
 const NAMED_NTP_ACL = /^ntp\s+access-group\s+(peer|query-only|serve(?:-only)?)\s+([a-z][\w-]*)\s*$/i;
@@ -254,6 +257,7 @@ function compactAccessParking(config, changes, hostname) {
       gigabit.add(uplink[1]);
       interfaces.push({index,name:`GigabitEthernet0/${uplink[1]}`});
     }
+    if (/^interface[ \t]+Vlan100[ \t]*$/i.test(header)) interfaces.push({index,name:'Vlan100'});
     index += stanza.length;
   }
 
@@ -298,7 +302,7 @@ export function prepareCatalyst2960(rawConfig, {compactRanges = false, legacyAcl
     if (stanza === vlanInsertion) {
       const separator = newline || '\n';
       // Leave each VLAN submode before entering the next; preserve existing names and state.
-      for (const vlan of missingVlans) output.push(`vlan ${vlan}`, separator, ' exit', separator, '!', separator);
+      for (const vlan of missingVlans) output.push(`vlan ${vlan}`, separator, ` name ${LAB_VLAN_NAMES.get(vlan)}`, separator, ' exit', separator, '!', separator);
     }
 
     const ntpAcl = legacyNtp?.definitions.get(stanza);
@@ -345,6 +349,7 @@ export function prepareCatalyst2960(rawConfig, {compactRanges = false, legacyAcl
   }
   const config = output.join('');
   const legacy = legacyNtp ? {numberedNtpAcls:legacyNtp.numbers} : {};
-  if (!compactRanges) return {config, changes, ...legacy};
-  return {...compactAccessParking(config, changes, host), ...legacy};
+  if (!compactRanges) return {config:prepareIOSDns(config), changes, ...legacy};
+  const compact = compactAccessParking(config, changes, host);
+  return {...compact, config:prepareIOSDns(compact.config), ...legacy};
 }

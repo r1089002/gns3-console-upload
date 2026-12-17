@@ -1,3 +1,4 @@
+import {prepareIOSDns} from './ios-dns.mjs?v=20261218-cisco-dns-1';
 import {compactParkingRanges} from './ios-parking-ranges.mjs?v=20261130-1';
 import {makeSwitchAdminExplicit} from './ios-switch-admin.mjs?v=20261208-1';
 import {physicalPeerDescription} from './ios-24fa-peers.mjs?v=20261215-24fa-2';
@@ -171,5 +172,5 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
   const interfaceAdmin = makeSwitchAdminExplicit(converted,ports);
   const physicalPorts = ports.filter(({port}) => Number.isInteger(port));
   const parkingRanges = catalyst3750X48P ? compactParkingRanges(converted, physicalPorts, `GigabitEthernet${member}/0/`) : [];
-  return {config:converted.join('\n'), negotiationChanges, omittedEmptySections, omittedNoIPv6Cef, parkingRanges, interfaceAdmin};
+  return {config:prepareIOSDns(converted.join('\n')), negotiationChanges, omittedEmptySections, omittedNoIPv6Cef, parkingRanges, interfaceAdmin};
 }

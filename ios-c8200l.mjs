@@ -1,10 +1,11 @@
+import {prepareIOSDns} from './ios-dns.mjs?v=20261218-cisco-dns-1';
 import {physicalPeerDescription} from './ios-24fa-peers.mjs?v=20261215-24fa-2';
 
 const GIGABIT_PORT = String.raw`((?:GigabitEthernet|Gi)[ \t]*)(\d+\/\d+(?:\/\d+)?)(\.\d+)?`;
 const INTERFACE = new RegExp(String.raw`^(interface[ \t]+)${GIGABIT_PORT}([ \t]*)$`, 'i');
 const IPV4 = String.raw`(?:\d{1,3}\.){3}\d{1,3}`;
 const GLOBAL_REFERENCE = new RegExp(
-  String.raw`^((?:ip[ \t]+route[ \t]+${IPV4}[ \t]+${IPV4}|ip[ \t]+tftp[ \t]+source-interface|logging[ \t]+source-interface|ntp[ \t]+source|alias[ \t]+configure[ \t]+\S+[ \t]+interface)[ \t]+)${GIGABIT_PORT}([ \t].*)?$`,
+  String.raw`^((?:ip[ \t]+route[ \t]+${IPV4}[ \t]+${IPV4}|ip[ \t]+domain(?:[ \t]+|-)lookup[ \t]+source-interface|ip[ \t]+tftp[ \t]+source-interface|logging[ \t]+source-interface|ntp[ \t]+source|alias[ \t]+configure[ \t]+\S+[ \t]+interface)[ \t]+)${GIGABIT_PORT}([ \t].*)?$`,
   'i',
 );
 const ROUTING_REFERENCE = new RegExp(String.raw`^([ \t]+(?:no[ \t]+)?passive-interface[ \t]+)${GIGABIT_PORT}([ \t]*)$`, 'i');
@@ -194,5 +195,5 @@ export function prepareC8200L(rawConfig) {
     }
     for (const child of children) output.push(child.line, child.newline);
   }
-  return { config: output.join(''), changes };
+  return { config: prepareIOSDns(output.join('')), changes };
 }
