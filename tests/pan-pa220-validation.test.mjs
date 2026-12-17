@@ -5,7 +5,7 @@ import {stagePAN} from '../pan-upload-core.mjs';
 const command = 'set address QA-LAB ip-netmask 192.0.2.1/32';
 const defaultSerialTimeout = 20_000;
 
-function fixture({model = 'PA-220', replyMs = 27_000, result = 'OK', replyId = 8, commitReplyMs = 0} = {}) {
+function fixture({model = 'PA-220', replyMs = 27_000, result = 'OK', replyId = 8, commitReplyMs = 0, pendingValidation = 0, pendingCommit = 0} = {}) {
   const expectedDevice = {model, hostname:model, version:model === 'PA-220' ? '10.2.0' : '10.1.3', serial:'0100000008'};
   const sent = [];
   let prompt = `admin@${model}>`;
@@ -34,14 +34,16 @@ function fixture({model = 'PA-220', replyMs = 27_000, result = 'OK', replyId = 8
         break;
       case 'run show jobs id 8':
         if (replyMs >= timeoutMs) throw Object.assign(Error('console timed out'), {code:'SERIAL_TIMEOUT'});
-        response = `2026/12/11 02:27:00 02:27:01 ${replyId} Validate FIN ${result} 02:30:25\n[edit]\n`;
+        response = pendingValidation-- > 0
+          ? `${replyId} Validate ACT PEND\n[edit]\n`
+          : `2026/12/11 02:27:00 02:27:01 ${replyId} Validate FIN ${result} 02:30:25\n[edit]\n`;
         break;
       case 'commit':
         if (commitReplyMs >= timeoutMs) throw Object.assign(Error('console timed out'), {code:'SERIAL_TIMEOUT'});
         response = 'Commit job 9 is in progress.\nConfiguration committed successfully\n[edit]\n';
         break;
       case 'run show jobs id 9':
-        response = '9 Commit FIN OK\n[edit]\n';
+        response = pendingCommit-- > 0 ? '9 Commit ACT PEND\n[edit]\n' : '9 Commit FIN OK\n[edit]\n';
         break;
       case 'exit':
         prompt = `admin@${model}>`;
@@ -94,4 +96,50 @@ test('the PA-440 keeps the existing commit response limit and does not resend a 
   await assert.rejects(stage(true), {code:'PAN_EXCHANGE'});
   assert.equal(sent.filter(line => line === 'commit').length,1);
   assert.ok(!sent.includes('run show jobs id 9'));
+});
+
+function advanceJobClock(t) {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', callback => {
+    now += 4 * 60_000;
+    queueMicrotask(callback);
+    return 0;
+  });
+}
+
+test('validation follows the same job after the old three-minute deadline on both models', async t => {
+  advanceJobClock(t);
+  for (const model of ['PA-220', 'PA-440']) {
+    const {stage,sent} = fixture({model, replyMs:0, pendingValidation:1});
+    assert.deepEqual(await stage(), {count:1, validated:true});
+    assert.equal(sent.filter(line => line === 'validate full').length,1);
+    assert.equal(sent.filter(line => line === 'run show jobs id 8').length,2);
+    assert.ok(!sent.includes('commit'));
+  }
+});
+
+test('validation waiting still stops at the extended deadline without committing', async t => {
+  advanceJobClock(t);
+  const {stage,sent} = fixture({replyMs:0, pendingValidation:20});
+  await assert.rejects(stage(true), {code:'PAN_VALIDATION', message:/15 minuten.*show jobs id 8/});
+  assert.equal(sent.filter(line => line === 'validate full').length,1);
+  assert.equal(sent.filter(line => line === 'run show jobs id 8').length,4);
+  assert.ok(!sent.includes('commit'));
+});
+
+test('commit follows the original job after the old three-minute deadline', async t => {
+  advanceJobClock(t);
+  const {stage,sent} = fixture({replyMs:0, pendingCommit:1});
+  assert.deepEqual(await stage(true), {count:1, validated:true, jobId:'9', operationalPrompt:'admin@PA-220>'});
+  assert.equal(sent.filter(line => line === 'commit').length,1);
+  assert.equal(sent.filter(line => line === 'run show jobs id 9').length,2);
+});
+
+test('commit waiting remains bounded and never resends the commit', async t => {
+  advanceJobClock(t);
+  const {stage,sent} = fixture({replyMs:0, pendingCommit:20});
+  await assert.rejects(stage(true), {code:'PAN_COMMIT', message:/15 minuten.*show jobs id 9/});
+  assert.equal(sent.filter(line => line === 'commit').length,1);
+  assert.equal(sent.filter(line => line === 'run show jobs id 9').length,4);
 });

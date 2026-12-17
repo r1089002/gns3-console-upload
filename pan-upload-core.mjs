@@ -28,6 +28,7 @@ const placeholder = /<[^<>]+>|\$\{|\{\{|\*{3,}|\b(?:masked|redacted|placeholder|
 const interactivePassword = /^set +mgt-config +users +(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^ ]+) +password(?: |$)/;
 const promptPattern = /^([\w.@-]+)@([\w.-]+)(?:\([\w-]+\))?([>#])$/;
 export const PAN_CLEAN_SNAPSHOT = 'Clean-Install-Configuration';
+const PAN_JOB_WAIT_MS = 15 * 60 * 1000;
 
 function panError(code, message) {
   return Object.assign(new Error(message), {code});
@@ -493,7 +494,7 @@ async function validatePANProfile(exchange, prompt, signal, {queryTimeoutMs} = {
     throw panError('PAN_VALIDATION', 'De firewall heeft de start van de validatie niet bevestigd.');
   }
 
-  const deadline = performance.now() + 180000;
+  const deadline = performance.now() + PAN_JOB_WAIT_MS;
   do {
     const output = await readPANAtPrompt(exchange, `run show jobs id ${id}`, prompt, signal, operation,
       {timeoutMs:queryTimeoutMs, scripting:true});
@@ -507,7 +508,7 @@ async function validatePANProfile(exchange, prompt, signal, {queryTimeoutMs} = {
     await new Promise(resolve => setTimeout(resolve, 2000));
     checkAbort(signal);
   } while (performance.now() < deadline);
-  throw panError('PAN_VALIDATION', `Validatiejob ${id} is nog bezig. Bekijk het resultaat in de console.`);
+  throw panError('PAN_VALIDATION', `Validatiejob ${id} is na 15 minuten nog bezig. Controleer het resultaat met show jobs id ${id} op de operationele prompt.`);
 }
 
 async function enterPANConfiguration(exchange, prompt, signal, scripting = false) {
@@ -551,7 +552,7 @@ async function commitPANCandidate(exchange, prompt, signal, {scripting = false, 
     /^Commit job enqueued with jobid (\d{1,10})\.?$/i.exec(line)?.[1]).find(Boolean);
   if (!id) throw panError('PAN_COMMIT', 'De firewall gaf geen herkenbare commitjob terug. Controleer de commitstatus in de console.');
 
-  const deadline = performance.now() + 180000;
+  const deadline = performance.now() + PAN_JOB_WAIT_MS;
   do {
     const output = await read(`run show jobs id ${id}`);
     const row = output?.map(line => /\b(\d+)\s+Commit\s+(PEND|ACT|FIN)\s+(PEND|OK|FAIL)\b/.exec(line))
@@ -563,7 +564,7 @@ async function commitPANCandidate(exchange, prompt, signal, {scripting = false, 
     }
     await new Promise(resolve => setTimeout(resolve, 2000));
   } while (performance.now() < deadline);
-  throw panError('PAN_COMMIT', `Commitjob ${id} is nog bezig. Bekijk het resultaat in de console.`);
+  throw panError('PAN_COMMIT', `Commitjob ${id} is na 15 minuten nog bezig. Controleer het resultaat met show jobs id ${id} op de operationele prompt.`);
 }
 
 function requirePANCommitPermission(canCommit) {
