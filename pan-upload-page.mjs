@@ -1,9 +1,9 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261217-pa-clean-banner-2';
+import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261217-pa-fast-clear-1';
 import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-ny-loopback-1';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261217-pa-clean-banner-2';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261217-pa-fast-clear-1';
 import { panManagementReview, panMonitoringReview, physicalPBFIssue, panSiteIssue } from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -833,7 +833,7 @@ function confirmClearConfig(device, signal, build) {
   $('clearConfigTitle').textContent = build ? 'Blanco XML maken en activeren?' : 'Clear config uitvoeren?';
   $('clearConfigEffect').textContent = build
     ? `Dit maakt of overschrijft ${PAN_CLEAN_SNAPSHOT}.xml met een schone beheerbasis en activeert die na validatie. De beheerpoort krijgt 192.168.1.1 en het netwerkverkeer kan worden onderbroken. Je geeft deze commit eenmalig vrij.`
-    : `Dit laadt ${PAN_CLEAN_SNAPSHOT} en activeert die na validatie. De actieve configuratie wordt vervangen en netwerkverkeer kan worden onderbroken. Je geeft deze commit eenmalig vrij.`;
+    : `Dit laadt ${PAN_CLEAN_SNAPSHOT} en laat PAN-OS de configuratie in één commit valideren en activeren. De actieve configuratie wordt vervangen en netwerkverkeer kan worden onderbroken. Je geeft deze commit eenmalig vrij.`;
   $('clearConfigSubmit').textContent = build ? 'Bouwen en activeren' : 'Laden en activeren';
   const bannerField = $('cleanBannerField');
   const bannerPassword = $('cleanBannerPassword');
@@ -897,7 +897,7 @@ function runCleanConfig(event, build) {
         } else {
           committing = true;
           checkedDevice = null;
-          message(jobMessage('Commitjob', job, 'Validatie geslaagd. Wachten op het resultaat van de commitjob…'));
+          message(jobMessage('Commitjob', job, build ? 'Validatie geslaagd. Wachten op het resultaat van de commitjob…' : 'PAN-OS valideert en activeert de snapshot in één commit…'));
         }
       };
       const options = {expectedDevice, identityPrompt, signal, onStage, labBannerPassword:confirmation.labBannerPassword, canCommit:() => confirmed && !signal.aborted};

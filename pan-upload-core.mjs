@@ -576,7 +576,8 @@ async function loadPANCleanSnapshot(exchange, prompt, signal, device) {
   }
 }
 
-async function commitPANCandidate(exchange, prompt, signal, {scripting = false, commandTimeoutMs = PAN_JOB_WAIT_MS, onJob = () => {}} = {}) {
+async function commitPANCandidate(exchange, prompt, signal, {scripting = false, commandTimeoutMs = PAN_JOB_WAIT_MS, onJob = () => {}, allowNoChanges = false} = {}) {
+  const initialPrompt = prompt.text;
   // The committed configuration can change the hostname on this same serial session.
   const read = async (command, timeoutMs) => {
     const reply = await readCommand(exchange, command, signal, 'de PAN-OS-commit', timeoutMs);
@@ -589,6 +590,12 @@ async function commitPANCandidate(exchange, prompt, signal, {scripting = false, 
   const started = await read('commit', commandTimeoutMs);
   const id = started?.map(line => /^Commit job (\d{1,10}) is in progress\b/i.exec(line)?.[1] ??
     /^Commit job enqueued with jobid (\d{1,10})\.?$/i.exec(line)?.[1]).find(Boolean);
+  const resultLines = started?.filter(line => line !== '[edit]');
+  if (!id && allowNoChanges && prompt.text === initialPrompt && resultLines?.length === 1 &&
+      /^(?:There are no changes to commit|No changes to commit|No configuration changes)\.?$/i.test(resultLines[0])) {
+    if ((await readCandidateDiff(exchange, prompt, signal, scripting)).length === 0) return null;
+    throw panError('PAN_COMMIT', 'PAN-OS meldt geen commitwijzigingen, maar de kandidaat wijkt nog af. Controleer de firewall.');
+  }
   if (!id) throw panError('PAN_COMMIT', 'De firewall gaf geen herkenbare commitjob terug. Controleer de commitstatus in de console.');
 
   const startedAt = performance.now();
@@ -640,13 +647,12 @@ export async function clearPANConfig(exchange, {identityPrompt, expectedDevice, 
         throw panError('PAN_SNAPSHOT', `De firewall bevestigde “${command}” niet. Bekijk de console.`);
       }
     }
-    onStage('validate');
-    if (await validatePANProfile(send, configuration, signal, {onJob:job => onStage('validate', job)})) {
-      requirePANCommitPermission(canCommit);
-      checkAbort(signal);
-      onStage('commit');
-      jobId = await commitPANCandidate(send, configuration, signal, {onJob:job => onStage('commit', job)});
-    }
+    // A standard PAN-OS commit validates syntax and semantics before activation.
+    // Loading an existing recovery snapshot needs only that one job.
+    requirePANCommitPermission(canCommit);
+    checkAbort(signal);
+    onStage('commit');
+    jobId = await commitPANCandidate(send, configuration, signal, {allowNoChanges:true, onJob:job => onStage('commit', job)});
   } finally {
     if (!signal?.aborted && currentPrompt?.mode === 'configuration' && currentPrompt.user === prompt.user) {
       // Leaving configuration mode is best effort. It cannot change the job outcome.
