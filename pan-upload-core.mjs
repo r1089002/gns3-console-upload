@@ -420,7 +420,7 @@ async function planPANReplacement(queue, exchange, prompt, signal) {
   const commands = [];
   if (prompt.hostname === 'PA-440' && !queue.some(command => /^set deviceconfig system login-banner\b/.test(command))) {
     const system = await readPANCleanXML(exchange, prompt, signal, 'show config running xpath devices/entry/deviceconfig/system', 'system');
-    if (system.querySelector(':scope > login-banner')?.textContent.split(/\r?\n/)[1] === cleanBannerHeading) {
+    if (cleanBannerHeadings.includes(system.querySelector(':scope > login-banner')?.textContent.split(/\r?\n/)[1])) {
       commands.push('delete deviceconfig system login-banner');
     }
   }
@@ -662,7 +662,8 @@ const cleanObjectRoots = ['application-group', 'service-group', 'address-group',
   'address', 'schedule', 'tag', 'external-list'];
 const cleanSystemValues = {hostname:'PA-440', 'ip-address':'192.168.1.1', netmask:'255.255.255.0'};
 const cleanServices = {'disable-http':'yes', 'disable-https':'no', 'disable-telnet':'yes', 'disable-ssh':'yes'};
-const cleanBannerHeading = 'Deze Palo Alto staat nu op een clean config template';
+const cleanBannerHeading = `Deze Palo Alto staat nu op een ${PAN_CLEAN_SNAPSHOT}.xml`;
+const cleanBannerHeadings = [cleanBannerHeading, 'Deze Palo Alto staat nu op een clean config template'];
 
 export function makePANCleanBanner(labPassword) {
   if (typeof labPassword !== 'string' || !/^[A-Za-z0-9._!@%+=#-]{1,64}$/.test(labPassword)) {
@@ -670,12 +671,8 @@ export function makePANCleanBanner(labPassword) {
   }
   const border = '#'.repeat(61);
   return [border, cleanBannerHeading, '', 'login: admin', `wachtwoord: ${labPassword}`, '',
-    'Gelieve deze clean config terug te zetten als jullie klaar zijn:',
-    '1. Open Project 2026 - 24Fa in GNS3.',
-    '2. Open Upload config voor het juiste racktoestel en kies de PA440-uploader.',
-    '3. Verbind de USB-console met de juiste COM-poort.',
-    '4. Meld je aan als admin en klik op Clear config.',
-    '5. Kies Laden en activeren. Wacht tot de commit FIN OK is.', '', border].join('\n');
+    'Gelieve deze clean config terug te zetten als jullie klaar zijn:', '',
+    `1. load config from ${PAN_CLEAN_SNAPSHOT}.xml`, '2. commit', '', border].join('\n');
 }
 
 async function writePANCleanBanner(exchange, prompt, signal, banner) {
@@ -683,6 +680,13 @@ async function writePANCleanBanner(exchange, prompt, signal, banner) {
     const reply = await readCommand(exchange, `run set cli scripting-mode ${mode}`, signal, 'de scriptingmodus voor de loginbanner', 60000);
     if (reply.prompt?.text !== prompt.text || reply.lines.some(line => /^(?:Invalid syntax|Server error|Error:)/i.test(line))) {
       throw panError('PAN_BANNER', 'De firewall bevestigde de scriptingmodus voor de loginbanner niet.');
+    }
+    // A PAN-OS mode change can reset terminal paging and size.
+    for (const command of ['run set cli pager off', 'run set cli terminal height 500', 'run set cli terminal width 500']) {
+      const prepared = await readCommand(exchange, command, signal, 'de console-instellingen voor de loginbanner', 60000);
+      if (prepared.prompt?.text !== prompt.text || prepared.lines.some(line => /^(?:Invalid syntax|Server error|Error:)/i.test(line))) {
+        throw panError('PAN_BANNER', 'De firewall bevestigde de console-instellingen voor de loginbanner niet.');
+      }
     }
   };
   await setMode('off');
@@ -790,7 +794,8 @@ function planPANCleanBuild(config, banner) {
   for (const [field, value] of Object.entries(cleanServices)) {
     if (services[field]?.textContent.trim() !== value) commands.push(`set deviceconfig system service ${field} ${value}`);
   }
-  return {commands, users:management.users, bannerMatches:system['login-banner']?.textContent.replace(/\r\n?/g, '\n') === banner};
+  return {commands, users:management.users, bannerPresent:Boolean(system['login-banner']),
+    bannerMatches:system['login-banner']?.textContent.replace(/\r\n?/g, '\n') === banner};
 }
 
 function samePANUsers(left, right) {
@@ -837,7 +842,15 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, labBannerPa
         throw panError('PAN_CANDIDATE', `De firewall bevestigde “${command}” niet. Bekijk de console.`);
       }
     }
-    if (!original.bannerMatches) await writePANCleanBanner(send, configuration, signal, banner);
+    if (!original.bannerMatches) {
+      if (original.bannerPresent) {
+        const deleted = await readPANAtPrompt(send, 'delete deviceconfig system login-banner', configuration, signal,
+          'het vervangen van de bestaande loginbanner', {scripting:true});
+        requireNoTemplateConflict(deleted);
+        if (deleted?.length !== 0) throw panError('PAN_BANNER', 'De bestaande loginbanner kon niet worden vervangen. De snapshot is niet opgeslagen.');
+      }
+      await writePANCleanBanner(send, configuration, signal, banner);
+    }
     const result = original.commands.length || !original.bannerMatches ? await readCandidate(send, configuration) : original;
     if (!result.bannerMatches) throw panError('PAN_BANNER', 'De loginbanner ontbreekt of wijkt af in de kandidaat. De snapshot is niet opgeslagen.');
     if (result.commands.length || !samePANUsers(result.users, original.users)) {

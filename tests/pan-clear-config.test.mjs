@@ -4,8 +4,8 @@ import { buildPANCleanConfig, clearPANConfig, inspectPANConsole, isPrivatePANCom
 
 test('bouwt de verplichte meerregelige labbanner met herstelstappen', () => {
   const banner = makePANCleanBanner('Fixture123!');
-  assert.match(banner, /^#{61}\nDeze Palo Alto staat nu op een clean config template\n\nlogin: admin\nwachtwoord: Fixture123!/);
-  assert.match(banner, /Clear config[\s\S]*commit FIN OK/);
+  assert.match(banner, /^#{61}\nDeze Palo Alto staat nu op een Clean-Install-Configuration\.xml\n\nlogin: admin\nwachtwoord: Fixture123!/);
+  assert.match(banner, /\n1\. load config from Clean-Install-Configuration\.xml\n2\. commit\n/);
   assert.equal(isPrivatePANCommand('set deviceconfig system login-banner'), true);
   for (const password of [undefined, '', 'bad\nvalue', 'bad"value', 'bad\\value']) {
     assert.throws(() => makePANCleanBanner(password), {code:'PAN_BANNER'});
