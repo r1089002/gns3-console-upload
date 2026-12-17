@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildPANCleanConfig, clearPANConfig, inspectPANConsole } from '../pan-upload-core.mjs';
+import { buildPANCleanConfig, clearPANConfig, inspectPANConsole, isPrivatePANCommand, makePANCleanBanner } from '../pan-upload-core.mjs';
+
+test('bouwt de verplichte meerregelige labbanner met herstelstappen', () => {
+  const banner = makePANCleanBanner('Fixture123!');
+  assert.match(banner, /^#{61}\nDeze Palo Alto staat nu op een clean config template\n\nlogin: admin\nwachtwoord: Fixture123!/);
+  assert.match(banner, /Clear config[\s\S]*commit FIN OK/);
+  assert.equal(isPrivatePANCommand('set deviceconfig system login-banner'), true);
+  for (const password of [undefined, '', 'bad\nvalue', 'bad"value', 'bad\\value']) {
+    assert.throws(() => makePANCleanBanner(password), {code:'PAN_BANNER'});
+  }
+});
 
 const device = {hostname:'FW-BRU', model:'PA-440', version:'10.1.3', serial:'0000003796'};
 const snapshot = 'Clean-Install-Configuration';

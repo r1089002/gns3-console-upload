@@ -88,6 +88,8 @@ Bewaar voor je begint een herstelkopie. **Uploaden en activeren** laadt de actie
 
 De overdracht stopt bij een fout en de status vermeldt de betrokken stap bij ontbrekende seriële uitvoer. Het XML-bestand van de virtuele firewall blijft beschikbaar via Configcache.
 
+Met **Maak blanco XML** op de PA-440 (PAN-OS 10.1) bouw je de lokale herstelkopie `Clean-Install-Configuration.xml`. Vul hierbij het bestaande admin-labwachtwoord in. De uploader voegt een meerregelige loginbanner toe met de aanmeldgegevens en de stappen voor **Clear config**. Hij controleert de volledige banner in de kandidaat voordat hij valideert, de XML opslaat en de configuratie activeert. Het ingevoerde wachtwoord wordt alleen gebruikt voor de banner op het toestel. Bouw oudere herstelkopieën één keer opnieuw om ook daar de banner op te nemen. Bij **Clear config** wordt de opgeslagen herstelkopie opnieuw geladen en geactiveerd.
+
 ### XML via MGT op de PA-440
 
 1. Open **Upload config** vanuit GNS3 en kies **XML via MGT · PA-440**. **Download XML uit Configcache** bewaart de laatste beschikbare kopie op je computer. De status toont de opnamedatum, XML-versie en verificatie van de opslag.

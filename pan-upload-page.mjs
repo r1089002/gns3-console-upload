@@ -1,9 +1,9 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261217-pa-job-diagnostics-1';
+import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261217-pa-clean-banner-1';
 import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-ny-loopback-1';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261217-pa-job-diagnostics-1';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261217-pa-clean-banner-1';
 import { panManagementReview, panMonitoringReview, physicalPBFIssue, panSiteIssue } from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -835,6 +835,14 @@ function confirmClearConfig(device, signal, build) {
     ? `Dit maakt of overschrijft ${PAN_CLEAN_SNAPSHOT}.xml met een schone beheerbasis en activeert die na validatie. De beheerpoort krijgt 192.168.1.1 en het netwerkverkeer kan worden onderbroken. Je geeft deze commit eenmalig vrij.`
     : `Dit laadt ${PAN_CLEAN_SNAPSHOT} en activeert die na validatie. De actieve configuratie wordt vervangen en netwerkverkeer kan worden onderbroken. Je geeft deze commit eenmalig vrij.`;
   $('clearConfigSubmit').textContent = build ? 'Bouwen en activeren' : 'Laden en activeren';
+  const bannerField = $('cleanBannerField');
+  const bannerPassword = $('cleanBannerPassword');
+  if (bannerPassword) {
+    bannerField.hidden = !build;
+    bannerPassword.disabled = !build;
+    bannerPassword.required = build;
+    bannerPassword.value = '';
+  }
   dialog.returnValue = 'cancel';
   dialog.showModal();
   return new Promise(resolve => {
@@ -842,7 +850,10 @@ function confirmClearConfig(device, signal, build) {
     signal.addEventListener('abort', cancel, {once:true});
     dialog.addEventListener('close', () => {
       signal.removeEventListener('abort', cancel);
-      resolve(dialog.returnValue === 'clear' && !signal.aborted);
+      const confirmation = dialog.returnValue === 'clear' && !signal.aborted
+        ? {labBannerPassword:build ? bannerPassword?.value : undefined} : null;
+      if (bannerPassword) bannerPassword.value = '';
+      resolve(confirmation);
     }, {once:true});
   });
 }
@@ -867,7 +878,8 @@ function runCleanConfig(event, build) {
       }
       checkedDevice = expectedDevice;
       if (panZtpBlocksConfiguration(expectedDevice)) throw Object.assign(Error(PAN_ZTP_GUIDANCE), {code:'PAN_ZTP'});
-      confirmed = await confirmClearConfig(expectedDevice, signal, build);
+      const confirmation = await confirmClearConfig(expectedDevice, signal, build);
+      confirmed = Boolean(confirmation);
       if (!confirmed) {
         if (!leaving) message(build ? 'Bouwen geannuleerd.' : 'Clear config geannuleerd.');
         return;
@@ -888,7 +900,7 @@ function runCleanConfig(event, build) {
           message(jobMessage('Commitjob', job, 'Validatie geslaagd. Wachten op het resultaat van de commitjob…'));
         }
       };
-      const options = {expectedDevice, identityPrompt, signal, onStage, canCommit:() => confirmed && !signal.aborted};
+      const options = {expectedDevice, identityPrompt, signal, onStage, labBannerPassword:confirmation.labBannerPassword, canCommit:() => confirmed && !signal.aborted};
       const {name = PAN_CLEAN_SNAPSHOT, jobId, operationalPrompt} = await (build ? buildPANCleanConfig : clearPANConfig)(exchange, options);
       if (leaving) return;
       if (operationalPrompt) {

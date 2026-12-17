@@ -136,3 +136,5 @@
 
 #clearConfigConfirm::backdrop { background: #192c4370; }
 #clearConfigConfirm code { overflow-wrap: anywhere; }
+#cleanBannerField { flex: 0 0 100%; }
+#cleanBannerField input { display: block; width: 100%; margin-top: 6px; padding: 8px; border: 1px solid #b9c9d7; border-radius: 6px; font: inherit; }
