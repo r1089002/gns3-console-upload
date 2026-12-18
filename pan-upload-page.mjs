@@ -1,9 +1,9 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
-import { PANTranscript } from './pan-terminal.mjs?v=20261218-pan-inline-console-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261217-pa-fast-clear-1';
+import { PANTranscript } from './pan-terminal.mjs?v=20261218-pa-clean-password-1';
+import { PAN_CLEAN_SNAPSHOT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261218-pa-clean-password-1';
 import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-ny-loopback-1';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261217-pa-fast-clear-1';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261218-pa-clean-password-1';
 import { panManagementReview, panMonitoringReview, physicalPBFIssue, panSiteIssue } from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -780,16 +780,25 @@ function confirmClearConfig(device, signal, build) {
   $('clearConfigTarget').textContent = `${device.hostname} · ${device.model} · PAN-OS ${device.version} · Serienummer ${device.serial}`;
   $('clearConfigTitle').textContent = build ? 'Blanco XML maken en activeren?' : 'Clear config uitvoeren?';
   $('clearConfigEffect').textContent = build
-    ? `Dit maakt of overschrijft ${PAN_CLEAN_SNAPSHOT}.xml met een schone beheerbasis en activeert die na validatie. De beheerpoort krijgt 192.168.1.1 en het netwerkverkeer kan worden onderbroken. Je geeft deze commit eenmalig vrij.`
+    ? `Dit maakt of overschrijft ${PAN_CLEAN_SNAPSHOT}.xml met een schone beheerbasis en stelt het ingevulde admin-wachtwoord in. De beheerpoort krijgt 192.168.1.1 en het netwerkverkeer kan worden onderbroken. Je geeft deze wachtwoordwijziging en commit vrij.`
     : `Dit laadt ${PAN_CLEAN_SNAPSHOT} en laat PAN-OS de configuratie in één commit valideren en activeren. De actieve configuratie wordt vervangen en netwerkverkeer kan worden onderbroken. Je geeft deze commit eenmalig vrij.`;
   $('clearConfigSubmit').textContent = build ? 'Bouwen en activeren' : 'Laden en activeren';
   const bannerField = $('cleanBannerField');
   const bannerPassword = $('cleanBannerPassword');
+  const passwordConfirm = $('cleanBannerPasswordConfirm');
   if (bannerPassword) {
     bannerField.hidden = !build;
     bannerPassword.disabled = !build;
     bannerPassword.required = build;
     bannerPassword.value = '';
+    passwordConfirm.disabled = !build;
+    passwordConfirm.required = build;
+    passwordConfirm.value = '';
+    passwordConfirm.setCustomValidity('');
+    const checkMatching = () => passwordConfirm.setCustomValidity(
+      passwordConfirm.value === bannerPassword.value ? '' : 'De twee wachtwoorden komen niet overeen.');
+    bannerPassword.oninput = checkMatching;
+    passwordConfirm.oninput = checkMatching;
   }
   dialog.returnValue = 'cancel';
   dialog.showModal();
@@ -798,9 +807,14 @@ function confirmClearConfig(device, signal, build) {
     signal.addEventListener('abort', cancel, {once:true});
     dialog.addEventListener('close', () => {
       signal.removeEventListener('abort', cancel);
-      const confirmation = dialog.returnValue === 'clear' && !signal.aborted
-        ? {labBannerPassword:build ? bannerPassword?.value : undefined} : null;
-      if (bannerPassword) bannerPassword.value = '';
+      const confirmation = dialog.returnValue === 'clear' && !signal.aborted &&
+        (!build || (bannerPassword.value && bannerPassword.value === passwordConfirm.value))
+        ? {labAdminPassword:build ? bannerPassword?.value : undefined} : null;
+      if (bannerPassword) {
+        bannerPassword.value = '';
+        passwordConfirm.value = '';
+        passwordConfirm.setCustomValidity('');
+      }
       resolve(confirmation);
     }, {once:true});
   });
@@ -817,6 +831,7 @@ function runCleanConfig(event, build) {
   void runConsole(build ? buildCleanConfigLabel : clearConfigLabel, async (exchange, signal, prompt) => {
     let confirmed = false;
     let committing = false;
+    let changingPassword = false;
     try {
       const {device:expectedDevice, prompt:operational} = await inspectPANConsole(exchange, prompt, {model:uploaderModel, signal});
       const identityPrompt = isPA220 ? operational.text : undefined;
@@ -838,6 +853,11 @@ function runCleanConfig(event, build) {
           progress(0, 0);
           status('De kandidaat wordt vervangen.', 'waiting', build ? buildCleanConfigLabel : 'Clear config');
           invalidateMgtProfile();
+        } else if (stage === 'password') {
+          changingPassword = true;
+          message('Het nieuwe admin-wachtwoord instellen en controleren…');
+        } else if (stage === 'password-verify') {
+          message('Opgeslagen admin-wachtwoord controleren…');
         } else if (stage === 'validate') {
           message(jobMessage('Validatiejob', job, 'PAN-OS valideert de schone kandidaat…'));
         } else if (stage === 'save') {
@@ -848,20 +868,25 @@ function runCleanConfig(event, build) {
           message(jobMessage('Commitjob', job, build ? 'Validatie geslaagd. Wachten op het resultaat van de commitjob…' : 'PAN-OS valideert en activeert de snapshot in één commit…'));
         }
       };
-      const options = {expectedDevice, identityPrompt, signal, onStage, labBannerPassword:confirmation.labBannerPassword, canCommit:() => confirmed && !signal.aborted};
+      const options = {expectedDevice, identityPrompt, signal, onStage, labAdminPassword:confirmation.labAdminPassword, canCommit:() => confirmed && !signal.aborted};
       const {name = PAN_CLEAN_SNAPSHOT, jobId, operationalPrompt} = await (build ? buildPANCleanConfig : clearPANConfig)(exchange, options);
       if (leaving) return;
       if (operationalPrompt) {
         transcript.uploadIdentity = panPrompt(operationalPrompt);
         transcript.observe(transcript.currentLine());
       }
-      message(jobId ? `${name} is actief. Commitjob ${jobId} is geslaagd.` : `${name} was al actief.`);
+      message(jobId ? `${name} is actief. Commitjob ${jobId} is geslaagd.${build ? ' Het nieuwe admin-wachtwoord is bevestigd in de opgeslagen configuratie.' : ''}` : `${name} was al actief.`);
       status('Je kunt nu een configuratie klaarzetten voor upload.', 'ready', 'Schone configuratie actief');
     } catch (error) {
       if (leaving) return;
+      if (build && error?.operationalPrompt && panPrompt(transcript.currentLine())?.text === error.operationalPrompt) {
+        transcript.uploadIdentity = panPrompt(error.operationalPrompt);
+        transcript.observe(transcript.currentLine());
+      }
       const text = signal.aborted ? (build ? 'Bouwen gestopt.' : 'Clear config gestopt.') : operationError(error);
       const guidance = committing && error?.code !== 'PAN_COMMIT' ? ' Controleer de commitstatus op de firewall.' : '';
-      message(text + guidance, true);
+      const passwordGuidance = changingPassword ? ' Het nieuwe wachtwoord kan al actief zijn. Controleer het toestel voordat je uitlogt.' : '';
+      message(text + guidance + passwordGuidance, true);
     }
   });
 }

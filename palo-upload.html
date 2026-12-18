@@ -6,9 +6,9 @@
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>PA440 uploader · Project 2026</title>
-  <link rel="stylesheet" href="style.css?v=20261218-pan-inline-console-1">
+  <link rel="stylesheet" href="style.css?v=20261218-pa-clean-password-1">
   <link rel="stylesheet" href="pan-upload.css?v=20261217-pa-fast-clear-1">
-  <script type="module" src="pan-upload-page.mjs?v=20261218-pan-inline-console-1"></script>
+  <script type="module" src="pan-upload-page.mjs?v=20261218-pa-clean-password-1"></script>
 </head>
 <body>
 <main class="upload-app" id="app" data-phase="waiting">
@@ -172,9 +172,11 @@
         <p id="clearConfigEffect">Dit vervangt de kandidaat door <code>Clean-Install-Configuration</code> en activeert die na validatie. De actieve configuratie kan verloren gaan en netwerkverkeer kan worden onderbroken.</p>
         <form class="actions" method="dialog">
           <div id="cleanBannerField" hidden>
-            <label for="cleanBannerPassword">Bestaand admin-labwachtwoord voor de zichtbare loginbanner</label>
+            <label for="cleanBannerPassword">Nieuw admin-labwachtwoord</label>
             <input id="cleanBannerPassword" type="password" maxlength="64" pattern="[A-Za-z0-9._!@%+=#\-]{1,64}" autocomplete="off" disabled>
-            <p>De banner toont dit wachtwoord en de herstelstappen aan iedereen op de beheerlogin.</p>
+            <label for="cleanBannerPasswordConfirm">Bevestig het nieuwe wachtwoord</label>
+            <input id="cleanBannerPasswordConfirm" type="password" maxlength="64" autocomplete="off" disabled>
+            <p>Dit wachtwoord wordt ingesteld op het admin-account en opgenomen in de zichtbare loginbanner. De wachtwoordwijziging kan al vóór de commit actief zijn.</p>
           </div>
           <button class="secondary" type="submit" value="cancel" formnovalidate autofocus>Annuleren</button>
           <button id="clearConfigSubmit" class="danger" type="submit" value="clear">Laden en activeren</button>

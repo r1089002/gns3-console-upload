@@ -117,7 +117,7 @@ export function panPrompt(output) {
 function acceptPrompt(output) {
   const tail = responseLines(output).at(-1) ?? '';
   return Boolean(parsePrompt(tail)) || PAN_PAGER_PROMPT.test(tail) ||
-    /^(?:[\w.-]+\s+login|login|username|(?:enter\s+)?(?:old\s+|new\s+|confirm\s+|retype\s+)?password):$/i.test(tail);
+    /^(?:[\w.-]+\s+login|login|username|(?:enter\s+)?(?:old\s+|new\s+|confirm\s+|retype\s+)?password)\s*:$/i.test(tail);
 }
 
 function checkAbort(signal) {
@@ -673,7 +673,7 @@ const cleanBannerHeadings = [cleanBannerHeading, 'Deze Palo Alto staat nu op een
 
 export function makePANCleanBanner(labPassword) {
   if (typeof labPassword !== 'string' || !/^[A-Za-z0-9._!@%+=#-]{1,64}$/.test(labPassword)) {
-    throw panError('PAN_BANNER', 'Vul het bestaande admin-labwachtwoord voor de loginbanner in (1–64 tekens, zonder spaties).');
+    throw panError('PAN_BANNER', 'Vul het gewenste admin-labwachtwoord in (1–64 tekens, zonder spaties).');
   }
   const border = '#'.repeat(61);
   return [border, cleanBannerHeading, '', 'login: admin', `wachtwoord: ${labPassword}`, '',
@@ -681,28 +681,44 @@ export function makePANCleanBanner(labPassword) {
     `1. load config from ${PAN_CLEAN_SNAPSHOT}.xml`, '2. commit', '', border].join('\n');
 }
 
+async function setPANCleanScriptingMode(exchange, prompt, signal, mode) {
+  const reply = await readCommand(exchange, `run set cli scripting-mode ${mode}`, signal, 'de scriptingmodus voor de schone configuratie', 60000);
+  if (reply.prompt?.text !== prompt.text || reply.lines.some(line => /^(?:Invalid syntax|Server error|Error:)/i.test(line))) {
+    throw panError('PAN_TERMINAL', 'De firewall bevestigde de scriptingmodus niet.');
+  }
+  // A PAN-OS mode change can reset terminal paging and size.
+  for (const command of ['run set cli pager off', 'run set cli terminal height 500', 'run set cli terminal width 500']) {
+    const prepared = await readCommand(exchange, command, signal, 'de console-instellingen voor de schone configuratie', 60000);
+    if (prepared.prompt?.text !== prompt.text || prepared.lines.some(line => /^(?:Invalid syntax|Server error|Error:)/i.test(line))) {
+      throw panError('PAN_TERMINAL', 'De firewall bevestigde de console-instellingen niet.');
+    }
+  }
+}
+
 async function writePANCleanBanner(exchange, prompt, signal, banner) {
-  const setMode = async mode => {
-    const reply = await readCommand(exchange, `run set cli scripting-mode ${mode}`, signal, 'de scriptingmodus voor de loginbanner', 60000);
-    if (reply.prompt?.text !== prompt.text || reply.lines.some(line => /^(?:Invalid syntax|Server error|Error:)/i.test(line))) {
-      throw panError('PAN_BANNER', 'De firewall bevestigde de scriptingmodus voor de loginbanner niet.');
-    }
-    // A PAN-OS mode change can reset terminal paging and size.
-    for (const command of ['run set cli pager off', 'run set cli terminal height 500', 'run set cli terminal width 500']) {
-      const prepared = await readCommand(exchange, command, signal, 'de console-instellingen voor de loginbanner', 60000);
-      if (prepared.prompt?.text !== prompt.text || prepared.lines.some(line => /^(?:Invalid syntax|Server error|Error:)/i.test(line))) {
-        throw panError('PAN_BANNER', 'De firewall bevestigde de console-instellingen voor de loginbanner niet.');
-      }
-    }
-  };
-  await setMode('off');
+  await setPANCleanScriptingMode(exchange, prompt, signal, 'off');
   // PAN-OS interactive CLI accepts a literal newline when CR is escaped with Ctrl-V.
   const command = `set deviceconfig system login-banner "${banner.replace(/\n/g, '\x16\r')}"`;
   const reply = await readCommand(exchange, command, signal, 'het instellen van de loginbanner', 60000, true);
   if (reply.prompt?.text !== prompt.text || reply.lines.some(line => /^(?:Invalid syntax|Server error|Error:)/i.test(line))) {
     throw panError('PAN_BANNER', 'De firewall bevestigde de loginbanner niet. Controleer de kandidaat.');
   }
-  await setMode('on');
+  await setPANCleanScriptingMode(exchange, prompt, signal, 'on');
+}
+
+async function writePANCleanAdminPassword(exchange, prompt, signal, password) {
+  const rejected = () => panError('PAN_PASSWORD', 'De firewall bevestigde het nieuwe admin-wachtwoord niet. De snapshot is niet opgeslagen.');
+  const tail = reply => responseLines(reply.output).at(-1) || '';
+  await setPANCleanScriptingMode(exchange, prompt, signal, 'off');
+  const started = await readCommand(exchange, 'set mgt-config users admin password', signal, 'het instellen van het admin-wachtwoord', 60000, true);
+  if (!/^Enter password\s*:$/i.test(tail(started))) throw rejected();
+  const first = await readCommand(exchange, password, signal, 'de invoer van het admin-wachtwoord', 60000, true);
+  if (!/^Confirm password\s*:$/i.test(tail(first))) throw rejected();
+  const confirmed = await readCommand(exchange, password, signal, 'de bevestiging van het admin-wachtwoord', 60000, true);
+  if (confirmed.prompt?.text !== prompt.text || confirmed.lines.some(line => line !== '[edit]' && line !== password)) {
+    throw rejected();
+  }
+  await setPANCleanScriptingMode(exchange, prompt, signal, 'on');
 }
 const removableSystemRoots = ['default-gateway', 'timezone', 'update-schedule', 'update-server',
   'device-telemetry', 'snmp-setting', 'ntp-servers', 'dns-setting', 'domain', 'permitted-ip', 'ipv6-address', 'ipv6-default-gateway'];
@@ -710,7 +726,7 @@ const removableSystemRoots = ['default-gateway', 'timezone', 'update-schedule', 
 async function readPANCleanXML(exchange, prompt, signal, command, rootTag) {
   return withPANXmlOutput(exchange, prompt, signal, async () => {
     const prefix = prompt.mode === 'configuration' ? 'run ' : '';
-    const reply = await readCommand(exchange, prefix + command, signal, 'de controle van de configuratie voor Clean config', 150000);
+    const reply = await readCommand(exchange, prefix + command, signal, 'de controle van de configuratie voor Clean config', 150000, true);
     const start = reply.output.indexOf('<response');
     const end = reply.output.lastIndexOf('</response>');
     if (reply.prompt?.text !== prompt.text || start < 0 || end < start) {
@@ -817,7 +833,7 @@ function onlyPANAdminPasswordChanged(candidate, running) {
   return samePANUsers(copy, running);
 }
 
-export async function buildPANCleanConfig(exchange, {expectedDevice, labBannerPassword, canCommit = () => false, signal, onStage = () => {}} = {}) {
+export async function buildPANCleanConfig(exchange, {expectedDevice, labAdminPassword, canCommit = () => false, signal, onStage = () => {}} = {}) {
   requirePANCommitPermission(canCommit);
   const expected = {...expectedDevice};
   if (!validIdentity(expected)) throw identityError();
@@ -827,7 +843,7 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, labBannerPa
   if (device.model.toUpperCase() !== 'PA-440' || panosTrain(device.version) !== '10.1') {
     throw panError('PAN_MODEL', 'Maak blanco XML vereist een PA-440 met PAN-OS 10.1.');
   }
-  const banner = makePANCleanBanner(labBannerPassword);
+  const banner = makePANCleanBanner(labAdminPassword);
   const readCandidate = async (send, from) => planPANCleanBuild(await readPANCleanXML(send, from, signal, 'show config candidate', 'config'), banner);
   const original = await readCandidate(exchange, prompt);
   const runningUsers = await readPANCleanXML(exchange, prompt, signal, 'show config running xpath mgt-config/users', 'users');
@@ -837,7 +853,8 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, labBannerPa
       : 'Het admin-account of een andere accountinstelling is gewijzigd in de kandidaat.';
     throw panError('PAN_CANDIDATE', `${reason} ${pendingAccountGuidance}`);
   }
-  return withPANScripting(exchange, prompt, signal, async send => {
+  let intendedUsers;
+  const activated = await withPANScripting(exchange, prompt, signal, async send => {
     requirePANCommitPermission(canCommit);
     const configuration = await enterPANConfiguration(send, prompt, signal, true);
     onStage('build');
@@ -862,8 +879,18 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, labBannerPa
     if (result.commands.length || !samePANUsers(result.users, original.users)) {
       throw panError('PAN_CANDIDATE', 'De kandidaat bevat nog projectinstellingen of het admin-account is gewijzigd.');
     }
+    // Change the real account only after the clean settings and banner have been checked.
+    requirePANCommitPermission(canCommit);
+    onStage('password');
+    await writePANCleanAdminPassword(send, configuration, signal, labAdminPassword);
+    const updated = await readCandidate(send, configuration);
+    if (updated.commands.length || !updated.bannerMatches || !onlyPANAdminPasswordChanged(updated.users, original.users)) {
+      throw panError('PAN_PASSWORD', 'De gewijzigde admin-wachtwoordhash of de schone kandidaat kon niet worden bevestigd. De snapshot is niet opgeslagen.');
+    }
+    intendedUsers = updated.users;
     onStage('validate');
     const changes = await validatePANProfile(send, configuration, signal, {onJob:job => onStage('validate', job)});
+    if (!changes) throw panError('PAN_PASSWORD', 'De firewall meldt geen wijziging ondanks de nieuwe admin-wachtwoordhash. De snapshot is niet opgeslagen.');
     requirePANCommitPermission(canCommit);
     onStage('save');
     const name = `${PAN_CLEAN_SNAPSHOT}.xml`;
@@ -872,12 +899,27 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, labBannerPa
     if (saved?.length !== 1 || saved[0].replace(/\.$/, '') !== `Config saved to ${name}`) {
       throw panError('PAN_SNAPSHOT', 'De firewall heeft de opslag van de schone snapshot niet bevestigd. Bekijk de console.');
     }
-    if (!changes) return {name, jobId:null};
     requirePANCommitPermission(canCommit);
     checkAbort(signal);
     onStage('commit');
     return {name, jobId:await commitPANCandidate(send, configuration, signal, {scripting:true, onJob:job => onStage('commit', job)})};
   }, {followCommit:true});
+  // Only report the new password as persisted when the active user hash matches the saved candidate.
+  const operational = panPrompt(activated.operationalPrompt);
+  if (!activated.jobId || operational?.mode !== 'operational' || operational.hostname.toUpperCase() !== 'PA-440') {
+    throw panError('PAN_PASSWORD', 'De commit is uitgevoerd, maar het opgeslagen admin-account kon niet worden teruggelezen.');
+  }
+  onStage('password-verify');
+  try {
+    const activeUsers = await readPANCleanXML(exchange, operational, signal, 'show config running xpath mgt-config/users', 'users');
+    if (!samePANUsers(activeUsers, intendedUsers)) {
+      throw panError('PAN_PASSWORD', 'De actieve admin-instellingen verschillen van de opgeslagen kandidaat. Controleer het toestel voordat je uitlogt.');
+    }
+  } catch (error) {
+    // The commit can have changed the hostname; preserve its confirmed prompt for recovery.
+    throw Object.assign(error, {operationalPrompt:activated.operationalPrompt});
+  }
+  return activated;
 }
 
 const managementMask = '255.255.255.0';
