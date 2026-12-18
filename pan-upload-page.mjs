@@ -1,7 +1,7 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
-import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_PAGER_PROMPT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261217-pa-fast-clear-1';
+import { PANTranscript } from './pan-terminal.mjs?v=20261218-pan-inline-console-1';
+import { PAN_CLEAN_SNAPSHOT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261217-pa-fast-clear-1';
 import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-ny-loopback-1';
 import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261217-pa-fast-clear-1';
 import { panManagementReview, panMonitoringReview, physicalPBFIssue, panSiteIssue } from './pan-24fa.mjs?v=20261216-ny-loopback-1';
@@ -15,6 +15,7 @@ const isPA220 = document.documentElement.dataset.firewallModel === 'PA-220';
 const uploaderModel = isPA220 ? 'PA-220' : 'PA-440';
 const consoleInput = $('console-input');
 const consoleOutput = $('console-output');
+const consoleScreen = $('console-screen');
 const panosCommands = $('panosCommands');
 const consoleShortcuts = panosCommands.querySelectorAll('button[data-pan-command]');
 const jobsShortcut = $('panJobsShortcut');
@@ -38,75 +39,6 @@ const states = {
   closed: 'Niet verbonden', choosing: 'Poort kiezen', opening: 'Verbinden',
   open: 'Verbonden', closing: 'Poort vrijgeven', blocked: 'Poortstatus onbekend'
 };
-const loginPrompt = /^(?:[\w.-]+\s+)?(?:login|username):$/i;
-const passwordPrompt = /^(?:enter\s+)?(?:(?:a\s+)?(?:old|new|current|confirm|re-enter)\s+)?password\s*:$/i;
-const queuedPANJob = /^(?:Validate|Commit) job enqueued with jobid (\d{1,10})\.?$/i;
-const activePANCommit = /^Commit job (\d{1,10}) is in progress\b/i;
-
-class PANTranscript extends ConsoleTranscript {
-  constructor() {
-    super({showSensitive:true});
-    this.lastJobId = null;
-  }
-
-  promptForLine(line) {
-    // Some consoles redraw the previous terminator before the same manual prompt.
-    const redraw = this.mode === 'manual' && this.manualPrompt && line === this.manualPrompt.at(-1) + this.manualPrompt;
-    const prompt = panPrompt(redraw ? this.manualPrompt : line);
-    if (this.mode === 'upload' && (prompt?.user !== this.uploadIdentity?.user ||
-      prompt?.hostname !== this.uploadIdentity?.hostname)) return null;
-    return prompt;
-  }
-
-  observe(line) {
-    if (!line && !this.truncated) return;
-    this.prompt = line === this.sensitiveInput ? '' : this.promptForLine(line)?.text || '';
-    this.login = loginPrompt.test(line);
-    this.password = passwordPrompt.test(line);
-    this.more = PAN_PAGER_PROMPT.test(line);
-    if (this.login) this.lastJobId = null;
-    if (!this.protectUploadOutput && this.mode !== 'secret' && line !== this.sensitiveInput) {
-      const job = queuedPANJob.exec(line) ?? activePANCommit.exec(line);
-      if (job) this.lastJobId = job[1];
-    }
-  }
-
-  beginInput(value, options) {
-    this.manualPrompt = !options?.password && value ? this.prompt : '';
-    const continueUpload = this.mode === 'upload' && value === '';
-    const privateOutput = this.protectUploadOutput;
-    super.beginInput(value, options);
-    if (continueUpload) {
-      this.mode = 'upload';
-      this.protectUploadOutput = privateOutput;
-    } else if (!options?.password) this.mode = 'manual';
-    this.login = false;
-  }
-
-  beginUpload() {
-    const identity = this.promptForLine(this.prompt);
-    super.beginUpload();
-    this.uploadIdentity = identity;
-    this.login = false;
-  }
-
-  visibleLine(line, partial = false) {
-    if (this.truncated) return this.protectUploadOutput ? '' : '[Console-uitvoer ingekort]';
-    if (!line || line === this.sensitiveInput) return '';
-    const prompt = this.promptForLine(line)?.text;
-    if (this.mode === 'upload' && !prompt && panPrompt(line)) return '';
-    if (passwordPrompt.test(line)) return 'Password:';
-    if (this.protectUploadOutput || this.mode === 'secret') return prompt || '';
-    if (isPrivatePANCommand(line) && !prompt) return '';
-    if (partial && !prompt && !loginPrompt.test(line) && !PAN_PAGER_PROMPT.test(line)) return '';
-    const promptEnd = line.search(/[>#]/);
-    const echo = promptEnd > 0 && panPrompt(line.slice(0, promptEnd + 1))
-      ? line.slice(promptEnd + 1).trimStart() : line;
-    if (echo && this.commandEchoLines.some(command => command.startsWith(echo))) return '';
-    return line;
-  }
-}
-
 let session = null;
 let consoleState = 'closed';
 let transcript = new PANTranscript();
@@ -245,8 +177,12 @@ function render() {
   const open = consoleState === 'open';
   const idle = !operation && !writingManually && !leaving;
   const manual = open && idle;
+  const showInput = open && !operation && !transcript.more && !leaving;
+  const follow = consoleScreen.scrollHeight - consoleScreen.scrollTop - consoleScreen.clientHeight < 30;
   const prompt = panPrompt(transcript.prompt);
-  enteringPassword = transcript.password || (enteringPassword && consoleInput.value !== '');
+  // Do not carry a pending password into an unrelated login or operational prompt.
+  if (enteringPassword && !transcript.password && (transcript.login || prompt)) consoleInput.value = '';
+  enteringPassword = transcript.password || (enteringPassword && !transcript.login && !prompt && consoleInput.value !== '');
   const freshPrompt = manual && Boolean(prompt) && !transcript.more && !enteringPassword && (!rackPanel || rackPromptRequested);
   const canRead = freshPrompt && (!rackPanel || rackPanel.allowsHostname(prompt.hostname));
   // Only inspection and confirmed local recovery may use another rack hostname.
@@ -265,7 +201,10 @@ function render() {
   $('console-connect').disabled = leaving || !serialAvailable || operation !== null || writingManually ||
     (consoleState !== 'closed' && !open);
   $('baud').disabled = consoleState !== 'closed';
-  $('console-prompt').textContent = enteringPassword ? 'Password:' : transcript.prompt || '—';
+  const inputPrompt = transcript.inputPrompt || (enteringPassword ? 'Password:' : '');
+  $('console-form').hidden = !showInput;
+  $('console-prompt').hidden = !inputPrompt;
+  $('console-prompt').textContent = inputPrompt || '—';
   consoleInput.placeholder = enteringPassword ? 'Wachtwoord' : 'Commando of reactie';
   consoleInput.disabled = !manual || transcript.more;
   $('console-enter').disabled = consoleInput.disabled;
@@ -330,12 +269,15 @@ function render() {
     else $(`step-${key}`).removeAttribute('aria-current');
   }
 
-  const output = transcript.text;
-  if (consoleOutput.textContent !== output) {
-    const follow = consoleOutput.scrollHeight - consoleOutput.scrollTop - consoleOutput.clientHeight < 30;
-    consoleOutput.textContent = output;
-    if (follow) consoleOutput.scrollTop = consoleOutput.scrollHeight;
+  let output = transcript.text;
+  const lastBreak = output.lastIndexOf('\n');
+  if (showInput && inputPrompt && output.slice(lastBreak + 1).trim() === inputPrompt) {
+    output = output.slice(0, Math.max(0, lastBreak));
   }
+  if (consoleOutput.textContent !== output) {
+    consoleOutput.textContent = output;
+  }
+  if (follow) consoleScreen.scrollTop = consoleScreen.scrollHeight;
   rackPanel?.update();
 }
 
@@ -432,8 +374,8 @@ function invalidateMgtProfile() {
 
 function showPromptHint() {
   const prompt = panPrompt(transcript.prompt);
-  if (transcript.password || enteringPassword) consoleMessage('Voer het wachtwoord van de fysieke firewall in.');
-  else if (transcript.login) consoleMessage('Meld je aan op de fysieke firewall.');
+  if (transcript.login) consoleMessage('Typ de gebruikersnaam in de console en druk op Enter.');
+  else if (transcript.password || (enteringPassword && !prompt)) consoleMessage('Typ het wachtwoord in de console en druk op Enter.');
   else if (transcript.more) consoleMessage(transcript.mode === 'upload'
     ? 'Gebruik Ctrl+C om terug te keren naar de prompt.'
     : 'Klik op Volgende pagina of onderbreek de uitvoer.');
@@ -473,6 +415,7 @@ async function closeConsole(owned, message) {
   checkedDevice = null;
   invalidateMgtProfile();
   consoleInput.value = '';
+  enteringPassword = false;
   render();
   const result = await owned.close();
   finishClose(owned, result, message);
@@ -515,6 +458,7 @@ $('console-connect').onclick = async event => {
     const port = await (rackPanel ? rackPanel.requestPort() : navigator.serial.requestPort());
     if (leaving) return;
     transcript = new PANTranscript();
+    enteringPassword = false;
     rackPromptRequested = false;
     const callbacks = consoleEvents(() => owned);
     owned = rackPanel ? rackPanel.createSession(port, baudRate, callbacks) : new SerialSession(port, callbacks);
@@ -613,6 +557,10 @@ function submitManual() {
 }
 
 $('console-form').onsubmit = event => event.preventDefault();
+consoleScreen.addEventListener('click', event => {
+  if (consoleInput.disabled || event.target === consoleInput || window.getSelection()?.isCollapsed === false) return;
+  consoleInput.focus();
+});
 $('console-enter').onclick = event => {
   if (event.isTrusted) submitManual();
 };

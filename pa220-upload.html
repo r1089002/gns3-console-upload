@@ -6,9 +6,9 @@
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>PA220 uploader · Project 2026</title>
-  <link rel="stylesheet" href="style.css?v=20261130-core-upload-1">
+  <link rel="stylesheet" href="style.css?v=20261218-pan-inline-console-1">
   <link rel="stylesheet" href="pan-upload.css?v=20261210-pan-shortcuts">
-  <script type="module" src="pan-upload-page.mjs?v=20261217-pa-fast-clear-1"></script>
+  <script type="module" src="pan-upload-page.mjs?v=20261218-pan-inline-console-1"></script>
 </head>
 <body>
 <main class="upload-app" id="app" data-phase="waiting">
@@ -131,15 +131,17 @@
       </div>
       <div class="console-terminal">
         <div class="console-terminal-header"><span>USB-console</span><span id="console-mode">Inactief</span></div>
-        <pre id="console-output" role="region" aria-label="Console-uitvoer" tabindex="0"></pre>
-        <form id="console-form" class="console-command" aria-label="Console-invoer versturen">
-          <span id="console-prompt" class="console-prompt">—</span>
-          <label class="visually-hidden" for="console-input">Console-invoer</label>
-          <input id="console-input" type="text" aria-describedby="console-prompt console-mode" placeholder="Commando of reactie" autocomplete="off" autocapitalize="off" spellcheck="false" disabled>
-          <button id="console-enter" type="submit" disabled>Enter</button>
-        </form>
+        <div id="console-screen" class="console-screen">
+          <pre id="console-output" role="region" aria-label="Console-uitvoer" tabindex="0"></pre>
+          <form id="console-form" class="console-command" aria-label="Console-invoer versturen" hidden>
+            <span id="console-prompt" class="console-prompt">—</span>
+            <label class="visually-hidden" for="console-input">Console-invoer</label>
+            <input id="console-input" type="text" aria-describedby="console-prompt console-mode" placeholder="Commando of reactie" autocomplete="off" autocapitalize="off" spellcheck="false" disabled>
+          </form>
+        </div>
       </div>
       <div class="console-shortcuts">
+        <button id="console-enter" class="secondary" type="button" disabled>Enter</button>
         <button id="console-more" class="secondary" type="button" hidden>Volgende pagina (spatie)</button>
         <button id="console-interrupt" class="secondary" type="button" aria-label="Opdracht onderbreken (Ctrl+C)" disabled>Ctrl+C</button>
         <button id="clearConfig" class="secondary danger" type="button" aria-describedby="clearConfigStatus" disabled>Clear config</button>
