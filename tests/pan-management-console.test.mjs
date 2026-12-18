@@ -70,6 +70,7 @@ function fixture(t, {
   model = 'PA-220', version = '10.2.3', address = bru, before = response(system()),
   after = response(system({address, users:[user()]})), runtime = 'Ip address: ' + address + '\nNetmask: ' + mask,
   dirty, dirtyPassword = false, ztp, fail, noChanges = false, changeHost = false, activeRuleGroup,
+  templatePending = '', panoramaStatus = '', templateFailure = '', templateRace = false,
 } = {}) {
   const expectedDevice = {model, hostname:model, version, serial:'TEST000003'};
   const prepared = upload(address);
@@ -103,6 +104,7 @@ function fixture(t, {
   let xml = false;
   let readCount = 0;
   let diffCount = 0;
+  let pending = templatePending;
   const exchange = async command => {
     sent.push(command);
     const echo = prompt + ' ' + command + '\n';
@@ -114,8 +116,11 @@ function fixture(t, {
         break;
       case 'show config diff':
       case 'run show config diff':
-        body = ++diffCount === dirty ? (dirtyPassword ? '+ phash fake-password-hash' : '+ fake-pending-change') : '';
+        diffCount++;
+        body = pending ? (templateRace && diffCount > 1 ? '+ different pending change' : pending) :
+          diffCount === dirty ? (dirtyPassword ? '+ phash fake-password-hash' : '+ fake-pending-change') : '';
         break;
+      case 'show panorama-status': body = panoramaStatus; break;
       case 'set cli op-command-xml-output on': xml = true; break;
       case 'set cli op-command-xml-output off': xml = false; break;
       case systemRead: body = xml && (++readCount === 1 ? before.outerHTML : after.outerHTML); break;
@@ -128,10 +133,15 @@ function fixture(t, {
       case 'delete deviceconfig system route':
         break;
       case 'configure': prompt = 'admin@' + model + '#'; body = 'Entering configuration mode'; break;
-      case 'load config from running-config.xml': body = 'Config loaded from running-config.xml'; break;
+      case 'load config from running-config.xml': pending = ''; body = 'Config loaded from running-config.xml'; break;
+      case 'set system setting template enable': body = 'Template already enabled'; break;
+      case 'set system setting template disable': body = templateFailure || 'Template disabled'; break;
+      case 'set system setting shared-policy enable': body = 'Shared policy already enabled'; break;
+      case 'set system setting shared-policy disable': body = 'Shared policy disabled'; break;
       case 'validate full': body = noChanges ? 'No configuration changes.' : 'Validate job enqueued with jobid 7'; break;
       case 'run show jobs id 7': body = '7 Validate FIN OK'; break;
       case 'commit':
+      case 'commit force':
         body = 'Commit job 8 is in progress.';
         if (changeHost) prompt = 'admin@FW-BRU#';
         break;
@@ -150,6 +160,68 @@ function fixture(t, {
     }),
   };
 }
+
+const templateCommands = [
+  'set system setting template enable', 'set system setting template disable',
+  'set system setting shared-policy enable', 'set system setting shared-policy disable',
+];
+
+test('local PA-440 replaces the confirmed incomplete candidate, removes ZTP templates and commits once', async t => {
+  const {stage,sent} = fixture(t, {model:'PA-440',version:'10.1.9-h3',ztp:'Disabled',templatePending:'+ pending route'});
+  let confirmed = 0;
+  await stage({recoverZtpTemplate:true,confirmTemplateRecovery:({device,dirty}) => {
+    assert.equal(device.serial,'TEST000003'); assert.equal(dirty,true); confirmed++; return true;
+  }});
+  assert.equal(confirmed,1);
+  assert.deepEqual(sent.filter(command => templateCommands.includes(command)),templateCommands);
+  assert.equal(sent.filter(command => command === 'load config from running-config.xml').length,1);
+  assert.ok(sent.indexOf('show panorama-status') < sent.indexOf('load config from running-config.xml'));
+  assert.ok(sent.indexOf('load config from running-config.xml') < sent.indexOf(templateCommands[0]));
+  assert.ok(sent.indexOf(templateCommands.at(-1)) < sent.indexOf('delete network'));
+  assert.ok(sent.indexOf('validate full') < sent.indexOf('commit force'));
+  assert.equal(sent.filter(command => /^commit/.test(command)).length,1);
+});
+
+test('template recovery respects Commit blokkeren', async t => {
+  const {stage,sent} = fixture(t, {model:'PA-440',version:'10.1.9-h3',ztp:'Disabled'});
+  const result = await stage({recoverZtpTemplate:true,confirmTemplateRecovery:() => true,commitAfterStage:false,canCommit:() => false});
+  assert.equal(result.validated,true);
+  assert.deepEqual(sent.filter(command => templateCommands.includes(command)),templateCommands);
+  assert.ok(!sent.some(command => /^commit/.test(command)));
+});
+
+for (const options of [
+  {panoramaStatus:'Panorama Server 1 : 192.0.2.1\nConnected : no'},
+  {panoramaStatus:'Invalid syntax.'},
+  {before:response(system({extra:[element('panorama',[element('local-panorama',[element('panorama-server','192.0.2.1')])])] }))},
+  {ztp:'Unknown'},
+]) test('template recovery blocks central or unknown management before mutating', async t => {
+  const {stage,sent} = fixture(t, {model:'PA-440',version:'10.1.9-h3',ztp:'Disabled',...options});
+  await assert.rejects(stage({recoverZtpTemplate:true,confirmTemplateRecovery:() => assert.fail('Unexpected confirmation')}));
+  assert.ok(!sent.some(command => templateCommands.includes(command) || command.startsWith('load config') || command.startsWith('commit')));
+});
+
+test('template recovery cancellation preserves the candidate', async t => {
+  const {stage,sent} = fixture(t, {model:'PA-440',version:'10.1.9-h3',ztp:'Disabled',templatePending:'+ partial config'});
+  await assert.rejects(stage({recoverZtpTemplate:true,confirmTemplateRecovery:() => false}),{code:'PAN_TEMPLATE_CANCELLED'});
+  assert.ok(!sent.some(command => templateCommands.includes(command) || command.startsWith('load config')));
+});
+
+test('template recovery preserves an open password change and detects an intervening candidate edit', async t => {
+  const account = fixture(t, {model:'PA-440',version:'10.1.9-h3',ztp:'Disabled',templatePending:'+ phash fake-hash'});
+  await assert.rejects(account.stage({recoverZtpTemplate:true,confirmTemplateRecovery:() => assert.fail('Unexpected confirmation')}),{code:'PAN_CANDIDATE'});
+  assert.ok(!account.sent.some(command => command.startsWith('load config')));
+  const race = fixture(t, {model:'PA-440',version:'10.1.9-h3',ztp:'Disabled',templatePending:'+ pending',templateRace:true});
+  await assert.rejects(race.stage({recoverZtpTemplate:true,confirmTemplateRecovery:() => true}),{code:'PAN_CANDIDATE'});
+  assert.ok(!race.sent.some(command => command.startsWith('load config')));
+});
+
+test('template recovery with an unconfirmed setting stops before upload or activation', async t => {
+  const {stage,sent} = fixture(t, {model:'PA-440',version:'10.1.9-h3',ztp:'Disabled',templateFailure:'Server error : failed'});
+  await assert.rejects(stage({recoverZtpTemplate:true,confirmTemplateRecovery:() => true}),{code:'PAN_TEMPLATE_RECOVERY'});
+  assert.ok(!sent.includes('set system setting shared-policy enable'));
+  assert.ok(!sent.some(command => command.startsWith('set deviceconfig system hostname') || command.startsWith('commit')));
+});
 
 function safeError(code) {
   return error => {

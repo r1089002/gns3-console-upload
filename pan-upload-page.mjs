@@ -1,9 +1,9 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
-import { PANTranscript } from './pan-terminal.mjs?v=20261218-pan-ztp-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, canDisablePANZtp, clearPANConfig, disablePANZtp, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261218-pan-ztp-1';
+import { PANTranscript } from './pan-terminal.mjs?v=20261218-pan-template-1';
+import { PAN_CLEAN_SNAPSHOT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, canDisablePANZtp, clearPANConfig, disablePANZtp, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261218-pan-template-1';
 import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-ny-loopback-1';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261218-pan-ztp-1';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261218-pan-template-1';
 import { panManagementReview, panMonitoringReview, physicalPBFIssue, panSiteIssue } from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -20,6 +20,7 @@ const panosCommands = $('panosCommands');
 const consoleShortcuts = panosCommands.querySelectorAll('button[data-pan-command]');
 const jobsShortcut = $('panJobsShortcut');
 const blockCommit = $('block-commit');
+const recoverTemplate = $('recover-ztp-template');
 const uploadMethod = $('panosMethod');
 const targetVersion = $('panosTarget');
 const xmlFormat = $('mgtXmlFormat');
@@ -218,6 +219,10 @@ function render() {
   }
   for (const button of consoleShortcuts) button.disabled = !canRead || (button !== jobsShortcut && prompt.mode !== button.dataset.panMode);
   blockCommit.disabled = !idle || (!open && consoleState !== 'closed');
+  if (recoverTemplate) {
+    $('recoverZtpTemplateOption').hidden = showMgt || !managedUSB(selectedProfile());
+    recoverTemplate.disabled = !idle;
+  }
   $('console-more').hidden = !manual || !transcript.more || transcript.mode === 'upload';
   $('checkDevice').hidden = showMgt;
   $('checkDevice').disabled = !canRecover || prompt.mode !== 'operational';
@@ -913,6 +918,7 @@ $('upload').onclick = event => {
   const checkedBeforeUpload = checkedDevice;
   const profile = selectedProfile();
   const commitAfterStage = !blockCommit.checked;
+  const requestedTemplateRecovery = Boolean(recoverTemplate?.checked && managedUSB(profile));
   if (!profile?.commands?.length) return;
   const issue = panSiteIssue(profile.commands, target);
   if (issue) {
@@ -986,6 +992,7 @@ $('upload').onclick = event => {
         await disablePANZtp(exchange, sendInput, {expectedDevice, signal, onRestart: device => {
           ztpRestart = device;
           checkedDevice = null;
+          if (recoverTemplate) recoverTemplate.checked = true;
           invalidateMgtProfile();
           status(ztpLoginHint, 'waiting', 'Wacht op herstart');
         }});
@@ -1008,8 +1015,17 @@ $('upload').onclick = event => {
         ({commands, management} = prepareManagedUpload(commands, target, capturedAt, data));
         progress(0, commands.length);
       }
-      const result = await stagePAN(commands, exchange, {
+      const stage = recoverZtpTemplate => stagePAN(commands, exchange, {
         management,
+        recoverZtpTemplate,
+        confirmTemplateRecovery:({device, dirty}) => !signal.aborted && !leaving && window.confirm(
+          `ZTP-template herstellen op ${device.hostname} · ${device.model} · Serienummer ${device.serial}?\n\n` +
+          'Hierbij worden achtergebleven Panorama-templates en gedeelde beleidsinstellingen verwijderd. Bevestig dat deze firewall uitsluitend lokaal wordt beheerd.' +
+          (dirty ? ' De openstaande kandidaatwijzigingen worden vervangen door de actieve configuratie.' : '') +
+          (commitAfterStage ? ' Na geslaagde validatie volgt één commit force.' : ' Commit blijft geblokkeerd.')),
+        onTemplateRecovery() {
+          status('Achtergebleven ZTP-template en gedeeld beleid herstellen…', 'uploading', 'ZTP-templateherstel');
+        },
         confirmExistingSNMP:() => !signal.aborted && !leaving && window.confirm(
           `De Zabbix-gebruiker bestaat al op deze firewall. De huidige sleutels zijn niet leesbaar. Wil je de sleutels van ${target} opnieuw instellen? Annuleren stopt de upload vóór de eerste wijziging.`),
         expectedDevice, identityPrompt, requiredTrain:profile.train, requiredModel:actualModel, signal,
@@ -1017,6 +1033,8 @@ $('upload').onclick = event => {
         commitAfterStage, canCommit:() => !blockCommit.checked,
         onReplace() {
           if (leaving || signal.aborted) return;
+          confirmed = 0;
+          progress(0, commands.length);
           status('Bestaande kandidaat vervangen…', 'uploading', 'Upload actief');
         },
         onValidation(job) {
@@ -1036,7 +1054,21 @@ $('upload').onclick = event => {
           status(`${count} van ${total} opdrachten bevestigd.`, 'uploading', 'Upload actief');
         }
       });
+      let result;
+      try {
+        result = await stage(requestedTemplateRecovery);
+      } catch (error) {
+        if (error?.code !== 'PAN_TEMPLATE' || requestedTemplateRecovery || !recoverTemplate ||
+            !managedUSB(profile) || !/^disabled$/i.test(expectedDevice.ztp ?? '') ||
+            signal.aborted || leaving || consoleState !== 'open' || transcript.prompt !== prompt) throw error;
+        recoverTemplate.checked = true;
+        if (!await recheckUploadSource(profile, signal)) return;
+        if (transcript.prompt !== prompt || transcript.login || transcript.password) throw error;
+        status('Templateconflict aangetroffen. Controleert de firewall voor lokaal ZTP-templateherstel…', 'uploading', 'Templatecontrole');
+        result = await stage(true);
+      }
       if (leaving) return;
+      if (recoverTemplate) recoverTemplate.checked = false;
       if (result.operationalPrompt) {
         transcript.uploadIdentity = panPrompt(result.operationalPrompt);
         transcript.observe(transcript.currentLine());
@@ -1082,6 +1114,9 @@ $('upload').onclick = event => {
     } catch (error) {
       if (leaving) return;
       const message = signal.aborted ? 'Upload gestopt.' : operationError(error);
+      if (error?.code === 'PAN_TEMPLATE' && recoverTemplate) {
+        recoverTemplate.checked = true;
+      }
       if (ztpRestart && confirmed === 0) {
         status(`${message} ${ztpLoginHint}`, 'error', 'ZTP-herstel controleren');
         return;
@@ -1089,8 +1124,9 @@ $('upload').onclick = event => {
       const guidance = ['PAN_VERSION', 'PAN_MODEL', 'PAN_PROFILE', 'PAN_MANAGEMENT', 'PAN_MANAGEMENT_VERIFY'].includes(error?.code) ? '' :
         committing ? ' Controleer de commitstatus in de console voordat je opnieuw begint.' :
           ' Controleer de kandidaat voordat je opnieuw begint.';
+      const stopped = signal.aborted || error?.code === 'PAN_TEMPLATE_CANCELLED';
       status(`${message} ${confirmed} van ${commands.length} opdrachten bevestigd.${guidance}`,
-        signal.aborted ? 'stopped' : 'error', signal.aborted ? 'Gestopt' : 'Upload onderbroken');
+        stopped ? 'stopped' : 'error', stopped ? 'Gestopt' : 'Upload onderbroken');
       return;
     }
     if (!signal.aborted) (rackPanel?.celebrate ?? celebrateUpload)();
