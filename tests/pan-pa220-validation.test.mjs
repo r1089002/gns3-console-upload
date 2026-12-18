@@ -156,7 +156,7 @@ test('commit waiting remains bounded and never resends the commit', async t => {
 
 test('template object refusal is explicit and stops before validation and commit', async () => {
   const {stage,sent} = fixture({model:'PA-440', replyMs:0, commandReply:'Server error : set failed, may need to override template object ethernet1/1 first\n[edit]'});
-  await assert.rejects(stage(true), {code:'PAN_TEMPLATE', message:/ethernet1\/1.*show panorama status.*show config pushed-template/});
+  await assert.rejects(stage(true), {code:'PAN_TEMPLATE', message:/ethernet1\/1.*show panorama-status.*show config pushed-template/});
   assert.ok(!sent.includes('validate full'));
   assert.ok(!sent.includes('commit'));
   assert.ok(!sent.some(line => line.includes('setting template') || line.includes('shared-policy')));

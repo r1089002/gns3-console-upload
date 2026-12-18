@@ -1,9 +1,9 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
-import { PANTranscript } from './pan-terminal.mjs?v=20261218-pan-clean-check-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, canDisablePANZtp, clearPANConfig, disablePANZtp, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN, verifyPANCleanSnapshot } from './pan-upload-core.mjs?v=20261218-pan-clean-check-1';
+import { PANTranscript } from './pan-terminal.mjs?v=20261218-pan-clean-template-1';
+import { PAN_CLEAN_SNAPSHOT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, canDisablePANZtp, clearPANConfig, disablePANZtp, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN, verifyPANCleanSnapshot } from './pan-upload-core.mjs?v=20261218-pan-clean-template-1';
 import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-ny-loopback-1';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261218-pan-clean-check-1';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261218-pan-clean-template-1';
 import { panManagementReview, panMonitoringReview, physicalPBFIssue, panSiteIssue } from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -844,6 +844,7 @@ function confirmClearConfig(device, signal, build) {
 function runCleanConfig(event, build) {
   const button = $(build ? 'buildCleanConfig' : 'clearConfig');
   if (!event.isTrusted || button.disabled) return;
+  const requestedTemplateRecovery = Boolean(build && recoverTemplate?.checked);
   const message = (text, error = false) => {
     $('clearConfigStatus').textContent = text;
     $('clearConfigStatus').classList.toggle('error', error);
@@ -869,7 +870,10 @@ function runCleanConfig(event, build) {
         return;
       }
       const onStage = (stage, job) => {
-        if (stage === 'load' || stage === 'build') {
+        if (stage === 'template-recovery') {
+          message('Achtergebleven ZTP-template en gedeeld beleid herstellen…');
+          invalidateMgtProfile();
+        } else if (stage === 'load' || stage === 'build') {
           message(build ? 'Schone kandidaat opbouwen…' : `${PAN_CLEAN_SNAPSHOT} laden…`);
           progress(0, 0);
           status('De kandidaat wordt vervangen.', 'waiting', build ? buildCleanConfigLabel : 'Clear config');
@@ -890,7 +894,31 @@ function runCleanConfig(event, build) {
         }
       };
       const options = {expectedDevice, identityPrompt, signal, onStage, labAdminPassword:confirmation.labAdminPassword, canCommit:() => confirmed && !signal.aborted};
-      const {name = PAN_CLEAN_SNAPSHOT, jobId, operationalPrompt} = await (build ? buildPANCleanConfig : clearPANConfig)(exchange, options);
+      let result;
+      if (build) {
+        const buildSnapshot = recoverZtpTemplate => buildPANCleanConfig(exchange, {
+          ...options, recoverZtpTemplate,
+          confirmTemplateRecovery:({device, dirty}) => !signal.aborted && !leaving && window.confirm(
+            `ZTP-template herstellen op ${device.hostname} · ${device.model} · Serienummer ${device.serial}?\n\n` +
+            'Hierbij worden achtergebleven Panorama-templates en gedeelde beleidsinstellingen verwijderd. Bevestig dat deze firewall uitsluitend lokaal wordt beheerd.' +
+            (dirty ? ' De openstaande kandidaatwijzigingen worden vervangen door de actieve configuratie.' : '') +
+            ' Daarna wordt de blanco XML opgebouwd, gevalideerd, opgeslagen en met één commit force geactiveerd.'),
+        });
+        try {
+          result = await buildSnapshot(requestedTemplateRecovery);
+        } catch (error) {
+          // Only repeat the build before any account change, save or commit and
+          // when the original operational prompt is still confirmed.
+          if (error?.code !== 'PAN_TEMPLATE' || requestedTemplateRecovery || changingPassword || committing ||
+              !/^disabled$/i.test(expectedDevice.ztp ?? '') || signal.aborted || leaving ||
+              consoleState !== 'open' || transcript.prompt !== operational.text) throw error;
+          if (recoverTemplate) recoverTemplate.checked = true;
+          message('Templateconflict aangetroffen. Controleert de firewall voor lokaal ZTP-templateherstel…');
+          result = await buildSnapshot(true);
+        }
+        if (recoverTemplate) recoverTemplate.checked = false;
+      } else result = await clearPANConfig(exchange, options);
+      const {name = PAN_CLEAN_SNAPSHOT, jobId, operationalPrompt} = result;
       if (leaving) return;
       if (operationalPrompt) {
         transcript.uploadIdentity = panPrompt(operationalPrompt);
@@ -911,6 +939,7 @@ function runCleanConfig(event, build) {
         status('De commit is geslaagd. De actieve blanco configuratie moet nog worden teruggelezen.', 'error', 'Nacontrole onderbroken');
         return;
       }
+      if (error?.code === 'PAN_TEMPLATE' && recoverTemplate) recoverTemplate.checked = true;
       const guidance = committing && error?.code !== 'PAN_COMMIT' ? ' Controleer de commitstatus op de firewall.' : '';
       const passwordGuidance = changingPassword ? ' Het nieuwe wachtwoord kan al actief zijn. Controleer het toestel voordat je uitlogt.' : '';
       message(text + guidance + passwordGuidance, true);

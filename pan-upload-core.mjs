@@ -39,7 +39,7 @@ function requireNoTemplateConflict(lines) {
   if (!conflict) return;
   const object = /may need to override template object ([\w./:-]+) first\b/i.exec(conflict)?.[1];
   const detail = object ? `: Server error: set failed, may need to override template object ${object} first.` : '.';
-  throw panError('PAN_TEMPLATE', `De firewall weigert een lokale wijziging aan een templateobject${detail} Controleer show panorama status en show config pushed-template. Laat je beheerder de template beoordelen. Schakel template of shared policy alleen uit nadat je hebt bevestigd dat het toestel lokaal beheerd wordt. Er is geen commit gestart.`);
+  throw panError('PAN_TEMPLATE', `De firewall weigert een lokale wijziging aan een templateobject${detail} Controleer show panorama-status en show config pushed-template. Laat je beheerder de template beoordelen. Schakel template of shared policy alleen uit nadat je hebt bevestigd dat het toestel lokaal beheerd wordt. Er is geen commit gestart.`);
 }
 
 function inputError(line) {
@@ -513,7 +513,10 @@ async function checkZtpTemplateRecovery(exchange, prompt, signal, device, diff, 
     throw pendingCandidateError(diff, 'De kandidaat bevat een accountwijziging.');
   }
   const {body} = await readPANOperational(exchange, 'show panorama-status', prompt, signal, 'de controle van Panorama-beheer');
-  const absent = body.length === 0 || body.every(line => /^(?:No Panorama(?: server)? configured\.?|Panorama(?: server)? is not configured\.?|Panorama Server [12]\s*:\s*|Connected\s*:\s*no|HA state\s*:\s*(?:disconnected|unknown))$/i.test(line));
+  // Some standalone PA-440 consoles return only an equals-sign separator.
+  // A separator is not proof by itself: the running Panorama-server fields are checked below.
+  const absent = body.every(line => line === prompt.text || line === `>${prompt.text}` ||
+    /^(?:=+|No Panorama(?: server)? configured\.?|Panorama(?: server)? is not configured\.?|Panorama Server [12]\s*:\s*|Connected\s*:\s*no|HA state\s*:\s*(?:disconnected|unknown))$/i.test(line));
   if (!absent) throw panError('PAN_TEMPLATE_RECOVERY', 'Panorama-beheer is ingesteld of de status is onbekend. Templateherstel is geblokkeerd.');
   const system = await readManagementSystem(exchange, prompt, signal);
   const panorama = oneChild(system, 'panorama');
@@ -542,6 +545,14 @@ async function removeZtpTemplate(exchange, prompt, signal) {
       throw panError('PAN_TEMPLATE_RECOVERY', 'De firewall bevestigde een templateherstelstap niet. Controleer de console voordat je opnieuw uploadt.');
     }
   }
+}
+
+async function resetCandidateAndRemoveZtpTemplate(exchange, operational, configuration, signal) {
+  await replaceCandidateFromRunning(exchange, configuration, signal, []);
+  const exited = await readCommand(exchange, 'exit', signal, 'het openen van de operationele prompt voor templateherstel');
+  if (exited.prompt?.text !== operational.text) throw identityError();
+  await removeZtpTemplate(exchange, operational, signal);
+  return enterPANConfiguration(exchange, operational, signal, true);
 }
 
 async function withPANScripting(exchange, prompt, signal, run, {followCommit = false} = {}) {
@@ -949,7 +960,10 @@ export async function verifyPANCleanSnapshot(exchange, promptText, {signal} = {}
   return {name, device:current.device, operationalPrompt:prompt.text};
 }
 
-export async function buildPANCleanConfig(exchange, {expectedDevice, labAdminPassword, canCommit = () => false, signal, onStage = () => {}} = {}) {
+export async function buildPANCleanConfig(exchange, {
+  expectedDevice, labAdminPassword, canCommit = () => false, signal, onStage = () => {},
+  recoverZtpTemplate = false, confirmTemplateRecovery = () => false,
+} = {}) {
   requirePANCommitPermission(canCommit);
   const expected = {...expectedDevice};
   if (!validIdentity(expected)) throw identityError();
@@ -961,18 +975,36 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, labAdminPas
   }
   const banner = makePANCleanBanner(labAdminPassword);
   const readCandidate = async (send, from) => planPANCleanBuild(await readPANCleanXML(send, from, signal, 'show config candidate', 'config'), banner);
-  const original = await readCandidate(exchange, prompt);
+  const candidateXml = await readPANCleanXML(exchange, prompt, signal, 'show config candidate', 'config');
+  let original = recoverZtpTemplate ? null : planPANCleanBuild(candidateXml, banner);
+  const candidateUsers = original?.users ?? candidateXml.querySelector(':scope > mgt-config > users');
   const runningUsers = await readPANCleanXML(exchange, prompt, signal, 'show config running xpath mgt-config/users', 'users');
-  if (!samePANUsers(runningUsers, original.users)) {
-    const reason = onlyPANAdminPasswordChanged(original.users, runningUsers)
+  if (!candidateUsers || !samePANUsers(runningUsers, candidateUsers)) {
+    const reason = candidateUsers && onlyPANAdminPasswordChanged(candidateUsers, runningUsers)
       ? 'Het admin-wachtwoord staat nog gewijzigd in de kandidaat.'
       : 'Het admin-account of een andere accountinstelling is gewijzigd in de kandidaat.';
     throw panError('PAN_CANDIDATE', `${reason} ${pendingAccountGuidance}`);
   }
+  const initialDiff = recoverZtpTemplate ? await readCandidateDiff(exchange, prompt, signal) : [];
+  if (recoverZtpTemplate) {
+    await checkZtpTemplateRecovery(exchange, prompt, signal, device, initialDiff, confirmTemplateRecovery);
+  }
   let intendedUsers;
   const activated = await withPANScripting(exchange, prompt, signal, async send => {
     requirePANCommitPermission(canCommit);
-    const configuration = await enterPANConfiguration(send, prompt, signal, true);
+    let configuration = await enterPANConfiguration(send, prompt, signal, true);
+    if (recoverZtpTemplate) {
+      const currentDiff = await readCandidateDiff(send, configuration, signal, true);
+      if (currentDiff.join('\n') !== initialDiff.join('\n')) {
+        throw pendingCandidateError(currentDiff, 'De kandidaat is intussen gewijzigd. Controleer die wijzigingen eerst op de firewall.');
+      }
+      onStage('template-recovery');
+      configuration = await resetCandidateAndRemoveZtpTemplate(send, prompt, configuration, signal);
+      original = await readCandidate(send, configuration);
+      if (!samePANUsers(original.users, runningUsers)) {
+        throw panError('PAN_CANDIDATE', 'Het admin-account is na templateherstel gewijzigd. Controleer de kandidaat.');
+      }
+    }
     onStage('build');
     for (const command of original.commands) {
       const reply = await readPANAtPrompt(send, command, configuration, signal, 'het bouwen van de schone kandidaat', {scripting:true});
@@ -1018,7 +1050,7 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, labAdminPas
     requirePANCommitPermission(canCommit);
     checkAbort(signal);
     onStage('commit');
-    return {name, jobId:await commitPANCandidate(send, configuration, signal, {scripting:true, onJob:job => onStage('commit', job)})};
+    return {name, jobId:await commitPANCandidate(send, configuration, signal, {scripting:true, onJob:job => onStage('commit', job), force:recoverZtpTemplate})};
   }, {followCommit:true});
   // Only report the new password as persisted when the active user hash matches the saved candidate.
   const operational = panPrompt(activated.operationalPrompt);
@@ -1253,16 +1285,12 @@ export async function stagePAN(commands, exchange, {
     }
     if (fullProfile) {
       onReplace();
-      await replaceCandidateFromRunning(send, configuration, signal, recoverZtpTemplate ? [] : cleanup);
       if (recoverZtpTemplate) {
         onTemplateRecovery();
-        const exited = await readCommand(send, 'exit', signal, 'het openen van de operationele prompt voor templateherstel');
-        if (exited.prompt?.text !== prompt.text) throw identityError();
-        await removeZtpTemplate(send, prompt, signal);
-        configuration = await enterPANConfiguration(send, prompt, signal, scripting);
+        configuration = await resetCandidateAndRemoveZtpTemplate(send, prompt, configuration, signal);
         // Loading running-config again here would discard the template changes.
         await clearPANProjectObjects(send, configuration, signal, cleanup);
-      }
+      } else await replaceCandidateFromRunning(send, configuration, signal, cleanup);
     }
     for (const [index, command] of queue.entries()) {
       const response = await readCommand(send, command, signal, `opdracht ${index + 1} van ${queue.length}`);
