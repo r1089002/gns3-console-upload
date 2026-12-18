@@ -177,6 +177,38 @@ export function panZtpBlocksConfiguration(device) {
   return typeof device?.ztp === 'string' && !/^disabled$/i.test(device.ztp);
 }
 
+export function canDisablePANZtp(device) {
+  return validIdentity(device) && device.model.toUpperCase() === 'PA-440' &&
+    /^(?:In Progress|Enabled)$/i.test(device.ztp ?? '');
+}
+
+const disableZtpCommand = 'set system ztp disable';
+const disableZtpQuestion = /Are you sure you want to continue\?\s*\(y or n\)\s*:?$/i;
+
+// The reset may disconnect the serial port immediately. A successful write of
+// y is only a request to restart; standard mode must be checked after login.
+export async function disablePANZtp(exchange, sendInput, {expectedDevice, signal, onRestart = () => {}} = {}) {
+  checkAbort(signal);
+  const {device, prompt} = await inspectPAN(exchange, signal);
+  if (!canDisablePANZtp(expectedDevice) || !canDisablePANZtp(device) ||
+      Object.keys(identityFields).some(field => device[field] !== expectedDevice[field])) {
+    throw panError('PAN_ZTP', 'De PA-440 of ZTP-stand is intussen gewijzigd. Controleer het toestel opnieuw.');
+  }
+  const output = await exchange(disableZtpCommand, {
+    signal, acceptAdditionalPrompt: reply => acceptPrompt(reply) || disableZtpQuestion.test(responseLines(reply).join(' ')),
+  });
+  checkAbort(signal);
+  const lines = responseLines(output);
+  const body = commandBody({lines}, disableZtpCommand, prompt)?.join(' ');
+  if (!body || !disableZtpQuestion.test(body) || !/disable Zero Touch Provisioning\s*\(ZTP\)/i.test(body) ||
+      !/remove all logs and configuration/i.test(body) || !/restart in standard mode/i.test(body)) {
+    throw panError('PAN_ZTP', 'De verwachte ZTP-bevestiging ontbreekt. Controleer de fysieke console.');
+  }
+  onRestart(device);
+  checkAbort(signal);
+  await sendInput('y\r');
+}
+
 function requirePANStandardMode(device) {
   if (panZtpBlocksConfiguration(device)) throw panError('PAN_ZTP', PAN_ZTP_GUIDANCE);
 }

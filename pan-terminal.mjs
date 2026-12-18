@@ -1,5 +1,5 @@
 import { ConsoleTranscript } from './upload-terminal.mjs?v=20261201-cisco-upload-1';
-import { PAN_PAGER_PROMPT, isPrivatePANCommand, panPrompt } from './pan-upload-core.mjs?v=20261218-pa-clean-password-1';
+import { PAN_PAGER_PROMPT, isPrivatePANCommand, panPrompt } from './pan-upload-core.mjs?v=20261218-pan-ztp-1';
 
 const loginPrompt = /^(?:[\w.-]+\s+)?(?:login|username):$/i;
 const passwordPrompt = /^(?:(?:enter|retype|repeat|re-enter|confirm)\s+)?(?:(?:a|the|your)\s+)?(?:(?:old|new|current|confirm|re-enter|retype)\s+)?password\s*:$/i;

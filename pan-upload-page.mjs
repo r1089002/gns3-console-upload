@@ -1,9 +1,9 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
-import { PANTranscript } from './pan-terminal.mjs?v=20261218-pa-clean-password-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, clearPANConfig, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261218-pa-clean-password-1';
+import { PANTranscript } from './pan-terminal.mjs?v=20261218-pan-ztp-1';
+import { PAN_CLEAN_SNAPSHOT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, canDisablePANZtp, clearPANConfig, disablePANZtp, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261218-pan-ztp-1';
 import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-ny-loopback-1';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261218-pa-clean-password-1';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261218-pan-ztp-1';
 import { panManagementReview, panMonitoringReview, physicalPBFIssue, panSiteIssue } from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -46,6 +46,8 @@ let enteringPassword = false;
 let writingManually = false;
 let operation = null;
 let checkedDevice = null;
+let ztpRestart = null;
+const ztpLoginHint = 'Wacht tot de PA-440 opnieuw is opgestart. Verbind de console zo nodig opnieuw, meld je aan en start de upload opnieuw. De uploader controleert het serienummer en de ZTP-stand.';
 let cachedSource = null;
 let cancelCacheRequest = null;
 let leaving = false;
@@ -234,9 +236,11 @@ function render() {
   vpnKey.disabled = !manualVPNKey || operation !== null || leaving;
   $('candidateUploadHelp').hidden = !prepared || selectedProfile().id === 'native';
   const upload = $('upload');
-  const uploadLabel = blockCommit.checked ? 'Naar candidate uploaden' : 'Uploaden en activeren';
+  const canRecoverZtp = !isPA220 && canDisablePANZtp(checkedDevice) && !ztpRestart;
+  const uploadLabel = ztpRestart ? 'Upload hervatten' : canRecoverZtp ? 'ZTP uitschakelen en upload voorbereiden' :
+    blockCommit.checked ? 'Naar candidate uploaden' : 'Uploaden en activeren';
   if (upload.textContent !== uploadLabel) upload.textContent = uploadLabel;
-  upload.disabled = showMgt || !targetKnown || !canCheck || !prepared || ztpBlocked || Boolean(waitingForVPNKey || managementBlock(selectedProfile()));
+  upload.disabled = showMgt || !targetKnown || !canCheck || !prepared || (ztpBlocked && !canRecoverZtp && !ztpRestart) || Boolean(waitingForVPNKey || managementBlock(selectedProfile()));
   $('stop').hidden = operation === null || clearingConfig;
   $('stop').textContent = operation?.label === 'Toestel controleren' ? 'Controle stoppen' : 'Upload stoppen';
   $('panosMethodLabel').hidden = isPA220 || !targetKnown;
@@ -381,8 +385,10 @@ function showPromptHint() {
     : 'Klik op Volgende pagina of onderbreek de uitvoer.');
   else if (rackPanel && !rackPromptRequested) {
     consoleMessage('Controleer de consolekabel en druk op Enter voor de toestelprompt.');
+  } else if (ztpRestart) {
+    consoleMessage(ztpLoginHint);
   } else if (panZtpBlocksConfiguration(checkedDevice)) {
-    consoleMessage(PAN_ZTP_GUIDANCE);
+    consoleMessage(canDisablePANZtp(checkedDevice) ? `${PAN_ZTP_GUIDANCE} De uploadknop kan dit na je bevestiging afhandelen.` : PAN_ZTP_GUIDANCE);
   } else if (rackPanel?.hostnameState(prompt?.hostname) === 'other') {
     const exit = prompt.mode === 'configuration' ? ' Bij herstel verlaat de uploader eerst de configuratiemodus.' : '';
     consoleMessage(`De console meldt ${prompt.hostname}. Je koos ${target}. De profielupload is geblokkeerd. Je kunt wel de aangesloten firewall herstellen met Clear config.${exit}`);
@@ -616,7 +622,14 @@ async function runConsole(label, action, {deferTranscript = false} = {}) {
           /^(?:run )?(?:validate|commit|show jobs)(?: |$)/i.test(command)}),
       });
     };
-    await action(exchange, controller.signal, prompt);
+    const sendInput = async value => {
+      if (controller.signal.aborted || leaving || session !== owned || consoleState !== 'open') {
+        throw Object.assign(Error('De consoleverbinding is onderbroken.'), {code:'PAN_ZTP'});
+      }
+      transcript.beginInput(value.trim());
+      await owned.sendInput(value);
+    };
+    await action(exchange, controller.signal, prompt, sendInput);
   } finally {
     if (transcriptStarted) transcript.endUpload();
     operation = null;
@@ -760,7 +773,8 @@ $('checkDevice').onclick = event => {
       if (leaving || signal.aborted || consoleState !== 'open') return;
       checkedDevice = identity;
       if (targetKnown) {
-        if (panZtpBlocksConfiguration(identity)) status(PAN_ZTP_GUIDANCE, 'error', 'ZTP actief');
+        if (panZtpBlocksConfiguration(identity)) status(canDisablePANZtp(identity) && !ztpRestart
+          ? `${PAN_ZTP_GUIDANCE} Klik op de uploadknop om dit automatisch af te handelen.` : PAN_ZTP_GUIDANCE, 'error', 'ZTP actief');
         else status('Vergelijk de fysieke gegevens met het gekozen GNS3-toestel.', 'ready', 'Toestel gecontroleerd');
       }
     } catch (error) {
@@ -918,7 +932,7 @@ $('upload').onclick = event => {
   let committing = false;
   progress(0, commands.length);
   status('Console voorbereiden en fysieke firewall controleren…', 'uploading', 'Upload actief');
-  void runConsole('Upload actief', async (exchange, signal, prompt) => {
+  void runConsole('Upload actief', async (exchange, signal, prompt, sendInput) => {
     try {
       if (managedUSB(profile)) {
         if (!await recheckUploadSource(profile, signal)) return;
@@ -928,7 +942,8 @@ $('upload').onclick = event => {
       }
       await preparePANConsole(exchange, prompt, {signal});
       const identityPrompt = isPA220 ? prompt : undefined;
-      const expectedDevice = checkedBeforeUpload ?? await identifyPAN(exchange, {signal, identityPrompt});
+      const expectedDevice = !isPA220 || ztpRestart || !checkedBeforeUpload
+        ? await identifyPAN(exchange, {signal, identityPrompt}) : checkedBeforeUpload;
       if (leaving || signal.aborted || consoleState !== 'open') return;
       if (rackPanel && (!rackPanel.allowsHostname(expectedDevice.hostname) ||
         expectedDevice.hostname.toLowerCase() !== panPrompt(prompt)?.hostname.toLowerCase())) {
@@ -943,6 +958,40 @@ $('upload').onclick = event => {
         throw Object.assign(Error(`Dit profiel is voor ${profile.models.join(' of ')}. De console meldt ${expectedDevice.model}.`),
           {code:'PAN_MODEL'});
       }
+      if (checkedBeforeUpload && (checkedBeforeUpload.serial !== expectedDevice.serial ||
+          checkedBeforeUpload.model !== expectedDevice.model || checkedBeforeUpload.version !== expectedDevice.version)) {
+        throw Object.assign(Error('De fysieke firewall is gewijzigd sinds de toestelcontrole.'), {code:'PAN_IDENTITY'});
+      }
+      if (ztpRestart) {
+        if (expectedDevice.serial !== ztpRestart.serial || expectedDevice.model !== ztpRestart.model || expectedDevice.version !== ztpRestart.version) {
+          throw Object.assign(Error('Het serienummer, model of de firmware komt niet overeen met de herstarte PA-440.'), {code:'PAN_IDENTITY'});
+        }
+        if (!/^disabled$/i.test(expectedDevice.ztp ?? '')) {
+          throw Object.assign(Error('ZTP is na de herstart nog niet aantoonbaar uitgeschakeld. Controleer het toestel voordat je opnieuw uploadt.'), {code:'PAN_ZTP'});
+        }
+        ztpRestart = null;
+      }
+      if (profile.train && panosTrain(expectedDevice.version) !== profile.train) {
+        throw Object.assign(Error(`Kies PAN-OS ${panosTrain(expectedDevice.version)} voor deze firewall.`), {code:'PAN_VERSION'});
+      }
+      if (canDisablePANZtp(expectedDevice) && !isPA220) {
+        const approved = window.confirm(
+          `ZTP uitschakelen op ${expectedDevice.hostname} · ${expectedDevice.model} · Serienummer ${expectedDevice.serial}?\n\n` +
+          'Hierbij worden de bestaande configuratie en logs gewist en herstart de firewall. Controleer het serienummer. Na de herstart meld je opnieuw aan om de upload voort te zetten.');
+        if (!approved || signal.aborted || leaving) {
+          status('ZTP-herstel geannuleerd. Geen configuratie verzonden.', 'stopped', 'Gestopt');
+          return;
+        }
+        status('ZTP uitschakelen en herstart aanvragen…', 'uploading', 'ZTP-herstel');
+        await disablePANZtp(exchange, sendInput, {expectedDevice, signal, onRestart: device => {
+          ztpRestart = device;
+          checkedDevice = null;
+          invalidateMgtProfile();
+          status(ztpLoginHint, 'waiting', 'Wacht op herstart');
+        }});
+        return;
+      }
+      if (panZtpBlocksConfiguration(expectedDevice)) throw Object.assign(Error(PAN_ZTP_GUIDANCE), {code:'PAN_ZTP'});
       let management;
       if (managedUSB(profile)) {
         if (panosTrain(expectedDevice.version) !== profile.train) {
@@ -1033,6 +1082,10 @@ $('upload').onclick = event => {
     } catch (error) {
       if (leaving) return;
       const message = signal.aborted ? 'Upload gestopt.' : operationError(error);
+      if (ztpRestart && confirmed === 0) {
+        status(`${message} ${ztpLoginHint}`, 'error', 'ZTP-herstel controleren');
+        return;
+      }
       const guidance = ['PAN_VERSION', 'PAN_MODEL', 'PAN_PROFILE', 'PAN_MANAGEMENT', 'PAN_MANAGEMENT_VERIFY'].includes(error?.code) ? '' :
         committing ? ' Controleer de commitstatus in de console voordat je opnieuw begint.' :
           ' Controleer de kandidaat voordat je opnieuw begint.';
