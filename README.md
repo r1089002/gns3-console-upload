@@ -40,6 +40,8 @@ Staat de losse regel `ip cef` in de Rack 4-bron, dan vraagt de uploader met `sho
 
 Bij een via de console bevestigde WS-C3750X-48P zet de uploader `negotiation auto` op de fysieke koperpoorten om naar `speed auto` en `duplex auto`.
 
+Bij SW-BRU-CORE2 laat het fysieke Rack 4-profiel `errdisable recovery cause pagp-flap` weg. Het bijbehorende interval van 60 seconden vervalt wanneer geen andere hersteloorzaak is ingeschakeld. De voorvertoning en verzendlijst volgen dit filter. Bij een eerder geconfigureerde fysieke switch kan de herstelinstelling nog aanwezig zijn.
+
 Het Rack 4-profiel en het Catalyst 2960-profiel voor een volledige 24Fa-snapshot maken de administratieve stand van de opgenomen switchinterfaces expliciet. De uploader leest die stand op het fysieke toestel terug. Bij een afwijkende of ontbrekende poortstatus stopt hij vóór eventuele opslag. Na een gekozen opslagopdracht leest hij ook de opgeslagen poortstand terug.
 
 Bij een geslaagde overdracht of een IOS-weigering blijft de verbinding open voor handmatige controle. Op de losse Cisco-pagina open je voor een nieuwe overdracht opnieuw **Upload config** vanuit GNS3. **Verbreken** sluit de verbinding. **Upload stoppen**, een I/O-time-out of verlies van de poort sluit de verbinding en bewaakt de vrijgave.

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {prepareC8200L} from '../ios-c8200l.mjs';
 import {prepareCatalyst2960} from '../ios-catalyst2960.mjs';
 import {prepareRack4Core} from '../ios-rack4-core.mjs';
+import {prepareRunning} from '../upload-core.mjs';
 
 const routers = {
   'R-CHI':[
@@ -60,6 +61,32 @@ function coreSource(n) {
   });
   return ['hostname SW-BRU-CORE' + n, 'interface Port-channel1', ...trunk, '!', ...ports.flat(), 'end'].join('\n');
 }
+
+test('physical CORE2 skips the virtual PAgP recovery pair in every Rack 4 profile', () => {
+  const recovery = ['errdisable recovery cause pagp-flap', 'errdisable recovery interval 60'];
+  const banner = ['banner motd ^C', ...recovery, '^C'].join('\n');
+  const base = 'version 15.2\n' + coreSource(2).replace('interface Port-channel1', `${banner}\ninterface Port-channel1`);
+  const raw = base.replace('interface Port-channel1', `${recovery.join('\n')}\ninterface Port-channel1`);
+  for (const member of [0,1,2,3,4]) for (const catalyst3750X48P of [false,true]) {
+    const options = {catalyst3750X48P,legacyPo1Label:false};
+    const translated = prepareRack4Core(raw, 'SW-BRU-CORE2', member, options);
+    const reference = prepareRack4Core(base, 'SW-BRU-CORE2', member, options);
+    assert.deepEqual(translated.omittedRecovery, recovery);
+    assert.ok(translated.config.includes(banner));
+    assert.deepEqual(prepareRunning(translated.config).commands, prepareRunning(reference.config).commands);
+    assert.deepEqual(translated.interfaceAdmin, reference.interfaceAdmin);
+  }
+  const withOtherCause = raw.replace(`${recovery[1]}\ninterface Port-channel1`, `errdisable recovery cause bpduguard\n${recovery[1]}\ninterface Port-channel1`);
+  const other = prepareRack4Core(withOtherCause, 'SW-BRU-CORE2');
+  assert.deepEqual(other.omittedRecovery, [recovery[0]]);
+  assert.match(other.config, /^errdisable recovery cause bpduguard\nerrdisable recovery interval 60$/m);
+  const core1 = prepareRack4Core(coreSource(1).replace('interface Port-channel1',`${recovery.join('\n')}\ninterface Port-channel1`),'SW-BRU-CORE1');
+  assert.deepEqual(core1.omittedRecovery, []);
+  assert.ok(core1.config.includes(recovery.join('\n')));
+  const intervalOnly = prepareRack4Core(coreSource(2).replace('interface Port-channel1',`${recovery[1]}\ninterface Port-channel1`),'SW-BRU-CORE2');
+  assert.deepEqual(intervalOnly.omittedRecovery, []);
+  assert.ok(intervalOnly.config.includes(recovery[1]));
+});
 
 test('both 24Fa cores use the local selection and keep the peer independent of it', () => {
   for (const n of [1,2]) {

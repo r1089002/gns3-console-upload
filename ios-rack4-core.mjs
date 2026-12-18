@@ -89,6 +89,7 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
   let negotiationChanges = 0;
   let omittedNoIPv6Cef = false;
   const omittedEmptySections = [];
+  const recoveryCommands = [];
   const hostnames = [];
   const interfaces = new Map();
   const ports = [];
@@ -139,6 +140,9 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
     }
 
     const command = line.trim().replace(/[ \t]+/g, ' ').toLowerCase();
+    if (name.trim().toUpperCase() === 'SW-BRU-CORE2' && /^\S/.test(line) && command.startsWith('errdisable recovery ')) {
+      recoveryCommands.push({index, command});
+    }
     if (catalyst3750X48P && /^\S/.test(line)) {
       if (CATALYST_ABSENT_MODES.has(command)) {
         if (hasModeSettings(lines, index)) {
@@ -169,8 +173,19 @@ export function prepareRack4Core(rawConfig, name, member = 1, {catalyst3750X48P 
     throw Error('Rack 4 vereist de actuele configuratie van SW-BRU-CORE1 of SW-BRU-CORE2.');
   }
   validateLayout(interfaces);
+  const omittedRecovery = [];
+  if (recoveryCommands.some(({command}) => command === 'errdisable recovery cause pagp-flap')) {
+    // The global interval is shared by other errdisable causes. Keep it when another cause is enabled.
+    const anotherCause = recoveryCommands.some(({command}) => command.startsWith('errdisable recovery cause ') && command !== 'errdisable recovery cause pagp-flap');
+    for (const {index, command} of recoveryCommands) {
+      if (command === 'errdisable recovery cause pagp-flap' || (!anotherCause && command === 'errdisable recovery interval 60')) {
+        converted[index] = '';
+        omittedRecovery.push(command);
+      }
+    }
+  }
   const interfaceAdmin = makeSwitchAdminExplicit(converted,ports);
   const physicalPorts = ports.filter(({port}) => Number.isInteger(port));
   const parkingRanges = catalyst3750X48P ? compactParkingRanges(converted, physicalPorts, `GigabitEthernet${member}/0/`) : [];
-  return {config:prepareIOSDns(converted.join('\n')), negotiationChanges, omittedEmptySections, omittedNoIPv6Cef, parkingRanges, interfaceAdmin};
+  return {config:prepareIOSDns(converted.join('\n')), negotiationChanges, omittedEmptySections, omittedNoIPv6Cef, omittedRecovery, parkingRanges, interfaceAdmin};
 }
