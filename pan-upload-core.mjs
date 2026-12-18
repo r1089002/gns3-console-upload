@@ -154,14 +154,14 @@ function commandBody(response, command, before) {
   return null;
 }
 
-export async function preparePANConsole(exchange, promptText, {signal} = {}) {
+export async function preparePANConsole(exchange, promptText, {signal, timeoutMs} = {}) {
   const prompt = panPrompt(promptText);
   if (prompt?.mode !== 'operational') {
     throw panError('PAN_PROMPT', 'Open de operationele PAN-OS-prompt (>) en probeer opnieuw.');
   }
   for (const command of ['set cli op-command-xml-output off', 'set cli pager off',
     'set cli terminal height 500', 'set cli terminal width 500']) {
-    const response = await readCommand(exchange, command, signal, 'de terminalvoorbereiding');
+    const response = await readCommand(exchange, command, signal, 'de terminalvoorbereiding', timeoutMs);
     // A terminal preference can return directly to the prompt without a command echo.
     if (response.prompt?.text !== prompt.text) {
       throw panError('PAN_TERMINAL', `De oorspronkelijke operationele prompt ontbreekt na “${command}”. Controleer de console.`);
@@ -295,7 +295,7 @@ export async function identifyPAN(exchange, {signal, identityPrompt, afterCommit
 }
 
 // USB recovery and MGT inspection both require the same physical prompt after exit.
-export async function inspectPANConsole(exchange, promptText, {model, signal} = {}) {
+export async function inspectPANConsole(exchange, promptText, {model, signal, timeoutMs} = {}) {
   const initial = panPrompt(promptText);
   if (!initial) throw panError('PAN_PROMPT', 'Druk op Enter en meld je aan op de fysieke firewall.');
   const operational = initial.text.slice(0, -1) + '>';
@@ -303,7 +303,7 @@ export async function inspectPANConsole(exchange, promptText, {model, signal} = 
     const response = await readCommand(exchange, 'exit', signal, 'het terugkeren naar de operationele prompt');
     if (response.prompt?.text !== operational) throw identityError();
   }
-  await preparePANConsole(exchange, operational, {signal});
+  await preparePANConsole(exchange, operational, {signal, timeoutMs});
   const {device, prompt} = await inspectPAN(exchange, signal, model === 'PA-220' ? operational : undefined);
   if (prompt.text !== operational) throw identityError();
   if (device.model.toUpperCase() !== model) {
@@ -327,12 +327,22 @@ async function withPANXmlOutput(exchange, prompt, signal, read, {timeoutMs} = {}
   const command = `${prompt.mode === 'configuration' ? 'run ' : ''}set cli op-command-xml-output`;
   const enabled = await readCommand(exchange, `${command} on`, signal, 'het instellen van XML-uitvoer', timeoutMs);
   if (enabled.prompt?.text !== prompt.text) throw identityError();
+  let readError;
   try {
     return await read();
+  } catch (error) {
+    readError = error;
+    throw error;
   } finally {
-    if (!signal?.aborted) {
-      const restored = await readCommand(exchange, `${command} off`, signal, 'het herstellen van de console-uitvoer', timeoutMs);
-      if (restored.prompt?.text !== prompt.text) throw identityError();
+    // A serial timeout closes the session; a pager prompt is not a command prompt.
+    // Preserve the actual read error instead of masking it with a second failure.
+    if (!signal?.aborted && !['PAN_EXCHANGE', 'PAN_PAGER'].includes(readError?.code)) {
+      try {
+        const restored = await readCommand(exchange, `${command} off`, signal, 'het herstellen van de console-uitvoer', timeoutMs);
+        if (restored.prompt?.text !== prompt.text) throw identityError();
+      } catch (error) {
+        if (!readError) throw error;
+      }
     }
   }
 }
@@ -802,18 +812,24 @@ async function readPANCleanXML(exchange, prompt, signal, command, rootTag) {
   return withPANXmlOutput(exchange, prompt, signal, async () => {
     const prefix = prompt.mode === 'configuration' ? 'run ' : '';
     const reply = await readCommand(exchange, prefix + command, signal, 'de controle van de configuratie voor Clean config', 150000, true);
-    const start = reply.output.indexOf('<response');
-    const end = reply.output.lastIndexOf('</response>');
-    if (reply.prompt?.text !== prompt.text || start < 0 || end < start) {
+    if (reply.prompt?.text !== prompt.text) {
       throw panError('PAN_CANDIDATE', 'De firewall gaf geen volledige configuratie terug.');
     }
-    const document = new DOMParser().parseFromString(reply.output.slice(start, end + '</response>'.length), 'application/xml');
-    const root = document.querySelector(`response[status="success"] > result > ${rootTag}`);
+    const wire = reply.output.replace(/\u001b\[[0-9;]*[Km]/g, '');
+    const wrapped = wire.includes('<response');
+    const start = wrapped ? wire.indexOf('<response') : rootTag === 'config' ? wire.search(/<config(?=[\s>])/) : -1;
+    const closing = wrapped ? '</response>' : '</config>';
+    const end = wire.lastIndexOf(closing);
+    if (start < 0 || end < start) throw panError('PAN_CANDIDATE', 'De firewall gaf geen volledige configuratie terug.');
+    const xml = wire.slice(start, end + closing.length);
+    if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) throw panError('PAN_CANDIDATE', 'De firewall gaf geen leesbare configuratie terug.');
+    const document = new DOMParser().parseFromString(xml, 'application/xml');
+    const root = wrapped ? document.querySelector(`response[status="success"] > result > ${rootTag}`) : document.documentElement;
     if (!root || document.querySelector('parsererror')) {
       throw panError('PAN_CANDIDATE', 'De firewall gaf geen leesbare configuratie terug.');
     }
     return root;
-  });
+  }, {timeoutMs:60000});
 }
 
 function planPANCleanBuild(config, banner) {
@@ -908,6 +924,31 @@ function onlyPANAdminPasswordChanged(candidate, running) {
   return samePANUsers(copy, running);
 }
 
+// Recheck a saved snapshot through read-only commands, including after a lost
+// serial connection or reopening the uploader. Never load the snapshot here.
+export async function verifyPANCleanSnapshot(exchange, promptText, {signal} = {}) {
+  const {device, prompt} = await inspectPANConsole(exchange, promptText, {model:'PA-440', signal, timeoutMs:60000});
+  if (panosTrain(device.version) !== '10.1') throw panError('PAN_MODEL', 'Controleer blanco XML vereist een PA-440 met PAN-OS 10.1.');
+  requirePANStandardMode(device);
+  const name = `${PAN_CLEAN_SNAPSHOT}.xml`;
+  const snapshot = await readPANCleanXML(exchange, prompt, signal, `show config saved ${name}`, 'config');
+  const banner = snapshot.querySelector(':scope > devices > entry > deviceconfig > system > login-banner')?.textContent.replace(/\r\n?/g, '\n');
+  const password = banner?.match(/^wachtwoord: ([A-Za-z0-9._!@%+=#-]{1,64})$/m)?.[1];
+  if (!password || makePANCleanBanner(password) !== banner) throw panError('PAN_SNAPSHOT', 'De opgeslagen blanco XML bevat geen herkenbare volledige loginbanner.');
+  const saved = planPANCleanBuild(snapshot, banner);
+  if (saved.commands.length || !saved.bannerMatches) throw panError('PAN_SNAPSHOT', 'De opgeslagen XML voldoet niet aan het blanco profiel.');
+  if (device.hostname.toUpperCase() !== 'PA-440') {
+    throw panError('PAN_PASSWORD_VERIFY', `${name} is opgeslagen. De actieve hostnaam is nog ${device.hostname}; de blanco configuratie is niet bevestigd als actief.`);
+  }
+  const running = planPANCleanBuild(await readPANCleanXML(exchange, prompt, signal, 'show config running', 'config'), banner);
+  if (running.commands.length || !running.bannerMatches || !samePANUsers(running.users, saved.users)) {
+    throw panError('PAN_PASSWORD_VERIFY', `${name} is opgeslagen. De actieve configuratie of het admin-account wijkt nog af.`);
+  }
+  const current = await inspectPAN(exchange, signal);
+  if (current.prompt.text !== prompt.text || Object.keys(identityFields).some(field => current.device[field] !== device[field])) throw identityError();
+  return {name, device:current.device, operationalPrompt:prompt.text};
+}
+
 export async function buildPANCleanConfig(exchange, {expectedDevice, labAdminPassword, canCommit = () => false, signal, onStage = () => {}} = {}) {
   requirePANCommitPermission(canCommit);
   const expected = {...expectedDevice};
@@ -981,18 +1022,22 @@ export async function buildPANCleanConfig(exchange, {expectedDevice, labAdminPas
   }, {followCommit:true});
   // Only report the new password as persisted when the active user hash matches the saved candidate.
   const operational = panPrompt(activated.operationalPrompt);
-  if (!activated.jobId || operational?.mode !== 'operational' || operational.hostname.toUpperCase() !== 'PA-440') {
-    throw panError('PAN_PASSWORD', 'De commit is uitgevoerd, maar het opgeslagen admin-account kon niet worden teruggelezen.');
-  }
-  onStage('password-verify');
+  const commitEvidence = {name:activated.name, jobId:activated.jobId, operationalPrompt:activated.operationalPrompt};
   try {
+    if (!activated.jobId || operational?.mode !== 'operational' || operational.hostname.toUpperCase() !== 'PA-440') {
+      throw panError('PAN_PASSWORD', 'De commit is uitgevoerd, maar het opgeslagen admin-account kon niet worden teruggelezen.');
+    }
+    onStage('password-verify', {id:activated.jobId});
+    // Commit can reset terminal paging and XML output; restore the preferences
+    // with an extended deadline before attempting to read the new admin hash.
+    await preparePANConsole(exchange, operational.text, {signal, timeoutMs:60000});
     const activeUsers = await readPANCleanXML(exchange, operational, signal, 'show config running xpath mgt-config/users', 'users');
     if (!samePANUsers(activeUsers, intendedUsers)) {
       throw panError('PAN_PASSWORD', 'De actieve admin-instellingen verschillen van de opgeslagen kandidaat. Controleer het toestel voordat je uitlogt.');
     }
   } catch (error) {
     // The commit can have changed the hostname; preserve its confirmed prompt for recovery.
-    throw Object.assign(error, {operationalPrompt:activated.operationalPrompt});
+    throw Object.assign(error, {commitEvidence, operationalPrompt:activated.operationalPrompt});
   }
   return activated;
 }

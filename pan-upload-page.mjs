@@ -1,9 +1,9 @@
 import { SERIAL_WRITES_ENABLED, SOURCE_ORIGINS } from './upload-settings.mjs?v=20261028-3';
 import { SerialSession, serialErrorMessage } from './upload-serial.mjs?v=20261201-cisco-upload-1';
-import { PANTranscript } from './pan-terminal.mjs?v=20261218-pan-template-1';
-import { PAN_CLEAN_SNAPSHOT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, canDisablePANZtp, clearPANConfig, disablePANZtp, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN } from './pan-upload-core.mjs?v=20261218-pan-template-1';
+import { PANTranscript } from './pan-terminal.mjs?v=20261218-pan-clean-check-1';
+import { PAN_CLEAN_SNAPSHOT, PAN_ZTP_GUIDANCE, buildPANCleanConfig, canDisablePANZtp, clearPANConfig, disablePANZtp, identifyPAN, inspectPANConsole, inspectPANManagement, isPrivatePANCommand, isPANCommitCommand, panPrompt, panosTrain, panZtpBlocksConfiguration, preparePAN, preparePANConsole, readPA440RunningXML, stagePAN, verifyPANCleanSnapshot } from './pan-upload-core.mjs?v=20261218-pan-clean-check-1';
 import { managedSourceIssue, prepareManagedUpload, privatePANSource } from './pan-management.mjs?v=20261216-ny-loopback-1';
-import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261218-pan-template-1';
+import { preparePANProfileCommands, preparePANUploadProfiles } from './pan-pa440-101.mjs?v=20261218-pan-clean-check-1';
 import { panManagementReview, panMonitoringReview, physicalPBFIssue, panSiteIssue } from './pan-24fa.mjs?v=20261216-ny-loopback-1';
 import { attachRackPanel } from './rack-panel.mjs?v=20261130-core-upload-1';
 import { celebrateUpload } from './upload-confetti.mjs?v=20261128-1';
@@ -32,6 +32,7 @@ const cacheRequested = params.get('source') === 'cache';
 const CACHE_TARGET_MODEL = 'PA-440';
 const clearConfigLabel = 'Clear config actief';
 const buildCleanConfigLabel = 'Schone snapshot bouwen';
+const verifyCleanConfigLabel = 'Blanco XML controleren';
 const mgtAddress = mgtAddressFor(target);
 const targetKnown = Boolean(mgtAddress);
 const serialAvailable = SERIAL_WRITES_ENABLED && Boolean(navigator.serial) && isSecureContext;
@@ -228,7 +229,8 @@ function render() {
   $('checkDevice').disabled = !canRecover || prompt.mode !== 'operational';
   $('clearConfig').disabled = !canRecover || ztpBlocked;
   $('buildCleanConfig').disabled = isPA220 || !canRecover || ztpBlocked;
-  const clearingConfig = operation?.label === clearConfigLabel || operation?.label === buildCleanConfigLabel;
+  if ($('verifyCleanConfig')) $('verifyCleanConfig').disabled = !canRecover || ztpBlocked;
+  const clearingConfig = [clearConfigLabel, buildCleanConfigLabel, verifyCleanConfigLabel].includes(operation?.label);
   $('clearConfigStop').hidden = !clearingConfig;
   $('physicalDevice').textContent = checkedDevice
     ? `${checkedDevice.hostname} · ${checkedDevice.model} · PAN-OS ${checkedDevice.version} · Serienummer ${checkedDevice.serial}` +
@@ -876,7 +878,7 @@ function runCleanConfig(event, build) {
           changingPassword = true;
           message('Het nieuwe admin-wachtwoord instellen en controleren…');
         } else if (stage === 'password-verify') {
-          message('Opgeslagen admin-wachtwoord controleren…');
+          message(`Commitjob ${job.id} is geslaagd. Opgeslagen admin-wachtwoord controleren…`);
         } else if (stage === 'validate') {
           message(jobMessage('Validatiejob', job, 'PAN-OS valideert de schone kandidaat…'));
         } else if (stage === 'save') {
@@ -903,6 +905,12 @@ function runCleanConfig(event, build) {
         transcript.observe(transcript.currentLine());
       }
       const text = signal.aborted ? (build ? 'Bouwen gestopt.' : 'Clear config gestopt.') : operationError(error);
+      if (build && error?.commitEvidence?.jobId) {
+        const {name, jobId} = error.commitEvidence;
+        message(`${name} is opgeslagen. Commitjob ${jobId} is geslaagd. Nacontrole onderbroken. ${text} Verbind de console opnieuw indien nodig en kies Controleer blanco XML.`, true);
+        status('De commit is geslaagd. De actieve blanco configuratie moet nog worden teruggelezen.', 'error', 'Nacontrole onderbroken');
+        return;
+      }
       const guidance = committing && error?.code !== 'PAN_COMMIT' ? ' Controleer de commitstatus op de firewall.' : '';
       const passwordGuidance = changingPassword ? ' Het nieuwe wachtwoord kan al actief zijn. Controleer het toestel voordat je uitlogt.' : '';
       message(text + guidance + passwordGuidance, true);
@@ -912,6 +920,27 @@ function runCleanConfig(event, build) {
 
 $('clearConfig').onclick = event => runCleanConfig(event, false);
 $('buildCleanConfig').onclick = event => runCleanConfig(event, true);
+if ($('verifyCleanConfig')) $('verifyCleanConfig').onclick = event => {
+  if (!event.isTrusted || $('verifyCleanConfig').disabled) return;
+  const message = (text, error = false) => {
+    $('clearConfigStatus').textContent = text;
+    $('clearConfigStatus').classList.toggle('error', error);
+  };
+  message('Opgeslagen en actieve blanco configuratie uitlezen…');
+  void runConsole(verifyCleanConfigLabel, async (exchange, signal, prompt) => {
+    try {
+      const {name, device, operationalPrompt} = await verifyPANCleanSnapshot(exchange, prompt, {signal});
+      if (leaving || signal.aborted) return;
+      checkedDevice = device;
+      transcript.uploadIdentity = panPrompt(operationalPrompt);
+      transcript.observe(transcript.currentLine());
+      message(`${name} is opgeslagen en actief. De blanco configuratie, loginbanner en het admin-account komen overeen.`);
+      status('Je kunt nu een configuratie klaarzetten voor upload.', 'ready', 'Schone configuratie actief');
+    } catch (error) {
+      if (!leaving) message(signal.aborted ? 'Nacontrole gestopt.' : operationError(error), true);
+    }
+  });
+};
 
 $('upload').onclick = event => {
   if (!event.isTrusted || $('upload').disabled) return;
